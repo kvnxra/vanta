@@ -1,0 +1,6 @@
+-keepattributes Signature,*Annotation*,InnerClasses
+-keep class org.openstream.player.data.network.dto.** { *; }
+-keep class org.openstream.player.core.model.** { *; }
+-keep class org.openstream.player.data.local.backup.** { *; }
+-dontwarn okhttp3.**
+-dontwarn retrofit2.**

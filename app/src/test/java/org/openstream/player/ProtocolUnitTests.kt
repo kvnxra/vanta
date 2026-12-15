@@ -1,0 +1,335 @@
+package org.openstream.player
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
+import okhttp3.Dns
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.openstream.player.core.model.DefaultSessionIdProvider
+import org.openstream.player.core.model.DeviceIdStrategy
+import org.openstream.player.core.model.StreamFallbackException
+import org.openstream.player.core.model.TorrentEntry
+import org.openstream.player.data.network.AllohaKeyParser
+import org.openstream.player.data.network.Ipv4OnlyDns
+import org.openstream.player.data.network.SimpleCache
+import org.openstream.player.data.repository.DirectTorrentAggregator
+import org.openstream.player.data.resolver.AllohaVeoResolver
+import org.openstream.player.data.resolver.CollapsResolver
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+
+class ProtocolUnitTests {
+
+    @Test
+    fun simpleCache_coalescesInflightRequests() = runTest {
+        val cache = SimpleCache<String, String>(ttlMs = 60_000L)
+        val calls = AtomicInteger(0)
+
+        val d1 = async {
+            cache.getOrPut("movie_1") {
+                calls.incrementAndGet()
+                delay(50)
+                "ok"
+            }
+        }
+        val d2 = async {
+            cache.getOrPut("movie_1") {
+                calls.incrementAndGet()
+                delay(50)
+                "ok"
+            }
+        }
+
+        assertEquals("ok", d1.await())
+        assertEquals("ok", d2.await())
+        assertEquals(1, calls.get())
+    }
+
+    @Test
+    fun sessionIdProvider_rotatesUuidOnRequestAndMaintainsPool() {
+        val provider = DefaultSessionIdProvider(DeviceIdStrategy.PER_SESSION_UUID, poolSize = 4)
+        val first = provider.currentSessionId()
+        assertEquals(first, provider.getDeviceId())
+        assertTrue(provider.sessionPoolSnapshot().size >= 4)
+
+        val rotated = provider.rotateSessionId()
+        assertNotEquals(first, rotated)
+        assertEquals(rotated, provider.currentSessionId())
+        assertEquals(rotated, provider.getDeviceId())
+    }
+
+    @Test
+    fun allohaKeyParser_normalizesLockedAndUnlockedPrefixes() {
+        val locked = AllohaVeoResolver.parseAllohaKey("alloha|locked|tok_abc|LostFilm|2|7")
+        val open = AllohaKeyParser.parse("alloha|tok_abc|LostFilm|2|7")
+
+        assertNotNull(locked)
+        assertNotNull(open)
+        assertTrue(locked!!.isLocked)
+        assertFalse(open!!.isLocked)
+        assertEquals("tok_abc", locked.tokenMovie)
+        assertEquals("LostFilm", locked.translation)
+        assertEquals(2, locked.season)
+        assertEquals(7, locked.episode)
+        assertEquals(locked.copy(isLocked = false), open)
+
+        val noSeason = AllohaKeyParser.parse("alloha|locked|tok_movie||0|0")
+        assertNotNull(noSeason)
+        assertEquals("tok_movie", noSeason!!.tokenMovie)
+        assertNull(noSeason.translation)
+        assertNull(noSeason.season)
+        assertNull(noSeason.episode)
+        assertNull(AllohaKeyParser.parse("collaps|12345|1|1"))
+    }
+
+    @Test
+    fun allohaResolver_rotatesSessionIdOn429AndExtractsReserveAndIpHint() {
+        val provider = DefaultSessionIdProvider(DeviceIdStrategy.PER_SESSION_UUID)
+        val seenIds = CopyOnWriteArrayList<String>()
+        val callCount = AtomicInteger(0)
+
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val deviceId = req.header("X-Device-Id").orEmpty()
+                seenIds.add(deviceId)
+                val idx = callCount.incrementAndGet()
+                val code: Int
+                val jsonBody: String
+                if (idx <= 2) {
+                    code = 429
+                    jsonBody = """{"limit": 10, "error": "rate limit"}"""
+                } else {
+                    code = 200
+                    jsonBody = """
+                        {
+                          "hls": "https://cdn-main.example.com/master.m3u8",
+                          "reserve": "https://cdn-reserve.example.com/master.m3u8",
+                          "ip_hint": "IPv4",
+                          "subtitles": [
+                            {"label": "(Rus) Русские", "language": "ru", "url": "https://cdn-main.example.com/ru.vtt", "default": true}
+                          ]
+                        }
+                    """.trimIndent()
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 429) "Too Many Requests" else "OK")
+                    .body(jsonBody.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val resolver = AllohaVeoResolver(mockClient, provider, retryDelayMs = 0L)
+        val resolved = resolver.resolveAlloha(
+            apiBase = "https://api.example.com/api",
+            payload = "alloha|locked|tok_429|Дубляж|1|3",
+            qualityLabel = "1080p",
+            forceRefresh = true,
+            staleLink = false
+        )
+
+        assertEquals(3, callCount.get())
+        assertEquals(3, seenIds.distinct().size)
+        assertEquals(10, provider.lastReportedLimit())
+        assertEquals("https://cdn-main.example.com/master.m3u8", resolved.hlsUrl)
+        assertEquals("https://cdn-reserve.example.com/master.m3u8", resolved.reserveUrl)
+        assertEquals("IPv4", resolved.ipHint)
+        assertTrue(resolver.allohaIpv4Only)
+        assertEquals(1, resolved.subtitles.size)
+        assertEquals("Русские", resolved.subtitles.first().label)
+    }
+
+    @Test
+    fun allohaResolver_throwsAlternativesAfterThree429RetriesAndUsesReserveWhenPrimaryMissing() {
+        val provider = DefaultSessionIdProvider(DeviceIdStrategy.PER_SESSION_UUID)
+        val attempts = AtomicInteger(0)
+        val always429Client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                attempts.incrementAndGet()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .body("""{"limit": 5}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val failingResolver = AllohaVeoResolver(always429Client, provider, retryDelayMs = 0L)
+        val thrown = runCatching {
+            failingResolver.resolveAlloha("https://api.example.com/api", "alloha|tok_fail", null, true, false)
+        }.exceptionOrNull() as? StreamFallbackException
+
+        assertNotNull(thrown)
+        assertEquals(4, attempts.get())
+        assertTrue(thrown!!.isDailyLimit)
+        assertEquals(5, thrown.dailyLimit)
+        assertEquals(listOf("Collaps", "HDVB", "CdnVideoHub"), thrown.alternativeProviders)
+
+        val reserveOnlyClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""{"reserve_url": "https://cdn-backup.example.com/video.m3u8", "ip_hint": "IPv4"}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val reserveResolver = AllohaVeoResolver(reserveOnlyClient, provider, retryDelayMs = 0L)
+        val stream = reserveResolver.resolveAlloha("https://api.example.com/api", "alloha|tok_res", null, true, false)
+        assertEquals("https://cdn-backup.example.com/video.m3u8", stream.primaryUrl())
+        assertEquals("https://cdn-backup.example.com/video.m3u8", stream.reserveUrl)
+        assertEquals("IPv4", stream.ipHint)
+    }
+
+    @Test
+    fun ipv4OnlyDns_filtersOutIpv6Addresses() {
+        val delegate = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> = listOf(
+                InetAddress.getByAddress(hostname, byteArrayOf(0x20, 0x01, 0x0d, 0xb8.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)),
+                InetAddress.getByAddress(hostname, byteArrayOf(93, 184.toByte(), 216.toByte(), 34))
+            )
+        }
+        val filtered = Ipv4OnlyDns(delegate).lookup("cdn.example.com")
+        assertEquals(1, filtered.size)
+        assertTrue(filtered.first() is Inet4Address)
+        assertFalse(filtered.any { it is Inet6Address })
+    }
+
+    @Test
+    fun directTorrentAggregator_deduplicatesByInfoHashFiltersCamRipAndSorts() {
+        val aggregator = DirectTorrentAggregator(OkHttpClient())
+        val hashA = "0123456789abcdef0123456789abcdef01234567"
+        val hashB = "fedcba9876543210fedcba9876543210fedcba98"
+
+        val entries = listOf(
+            TorrentEntry(
+                title = "Movie 2025 1080p WEB-DL",
+                magnetOrUrl = "magnet:?xt=urn:btih:$hashA&dn=Movie",
+                seeders = 18,
+                quality = "1080p",
+                tracker = "Compat"
+            ),
+            TorrentEntry(
+                title = "Movie 2025 1080p WEB-DL Duplicate",
+                magnetOrUrl = "magnet:?xt=urn:btih:${hashA.uppercase()}&dn=MovieDup",
+                seeders = 54,
+                quality = "1080p",
+                tracker = "JacRed"
+            ),
+            TorrentEntry(
+                title = "Movie 2025 2160p 4K HDR",
+                magnetOrUrl = "magnet:?xt=urn:btih:$hashB&dn=Movie4K",
+                seeders = 90,
+                quality = "2160p",
+                tracker = "Torznab"
+            ),
+            TorrentEntry(
+                title = "Movie 2025 CAMRip 720p",
+                magnetOrUrl = "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                seeders = 150,
+                quality = "720p",
+                tracker = "JacRed"
+            )
+        )
+
+        val result = aggregator.mergeAndDeduplicate(entries, excludeCamRip = true)
+        assertEquals(2, result.size)
+        assertEquals(hashB, result[0].infoHash)
+        assertEquals(90, result[0].seeders)
+        assertEquals(hashA, result[1].infoHash)
+        assertEquals(54, result[1].seeders)
+    }
+
+    @Test
+    fun directTorrentAggregator_parsesJacRedJsonAndTorznabXml() {
+        val aggregator = DirectTorrentAggregator(OkHttpClient())
+        val jacRedJson = """
+            [
+              {
+                "title": "Dune 2024 2160p",
+                "magnet": "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+                "size": 2147483648,
+                "sid": 42,
+                "pir": 5,
+                "voices": ["Red Head Sound"],
+                "tracker": "RuTracker"
+              }
+            ]
+        """.trimIndent()
+        val jr = aggregator.parseJacRedJson(jacRedJson)
+        assertEquals(1, jr.size)
+        assertEquals("1111111111111111111111111111111111111111", jr.first().infoHash)
+        assertEquals("2160p", jr.first().quality)
+        assertEquals(42, jr.first().seeders)
+        assertEquals("Red Head Sound", jr.first().voice)
+
+        val torznabXml = """
+            <rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+              <channel>
+                <item>
+                  <title>Dune 2024 1080p</title>
+                  <link>https://indexer.example.com/dl/1</link>
+                  <enclosure url="https://indexer.example.com/dl/1" length="1073741824"/>
+                  <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:2222222222222222222222222222222222222222"/>
+                  <torznab:attr name="seeders" value="77"/>
+                  <prowlarrindexer>NNMClub</prowlarrindexer>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+        val tz = aggregator.parseTorznabXml(torznabXml)
+        assertEquals(1, tz.size)
+        assertEquals("2222222222222222222222222222222222222222", tz.first().infoHash)
+        assertEquals(77, tz.first().seeders)
+        assertEquals("NNMClub", tz.first().tracker)
+    }
+
+    @Test
+    fun collapsResolver_parsesMovieHtmlAndAdSkips() {
+        val sampleHtml = """
+            <script>
+            makePlayer({
+              source: {
+                hls: "https://cdn.example.com/master.m3u8",
+                audio: {"names": ["Дубляж", "delete", "Оригинал"], "order": [2, 0, 1]},
+                cc: [{"name": "Русские - 1", "url": "https://cdn.example.com/ru.vtt"}],
+                sections: [{"type": "ads", "start": "10.5", "end": "25.0"}]
+              }
+            });
+            </script>
+        """.trimIndent()
+
+        val resolver = CollapsResolver(OkHttpClient())
+        val parsed = resolver.parseHtml(sampleHtml)
+        val movie = parsed["0|0"]
+        assertNotNull(movie)
+        assertEquals("https://cdn.example.com/master.m3u8", movie!!.hls)
+        assertEquals(listOf(2 to "Оригинал", 0 to "Дубляж"), movie.audio.toList())
+        assertEquals(1, movie.subtitles.size)
+        assertEquals("Русские", movie.subtitles.first().label)
+        assertTrue(movie.adSkips.size == 1)
+        assertEquals(10500L, movie.adSkips.first().startMs)
+        assertEquals(25000L, movie.adSkips.first().endMs)
+    }
+}

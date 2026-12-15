@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenStream</string>
+    <string name="torr_channel_name">Локальный TorrServer</string>
+    <string name="torr_channel_desc">Поддержание работы встроенного движка TorrServer при стриминге торрентов</string>
+    <string name="download_channel_name">Офлайн-загрузки</string>
+    <string name="download_channel_desc">Прогресс фонового скачивания фильмов, сериалов и торрентов</string>
+</resources>
