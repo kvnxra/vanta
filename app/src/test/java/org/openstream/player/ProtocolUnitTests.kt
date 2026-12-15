@@ -25,7 +25,9 @@ import org.openstream.player.core.model.StreamVoiceOption
 import org.openstream.player.core.model.TorrentEntry
 import org.openstream.player.data.network.AllohaKeyParser
 import org.openstream.player.data.network.CompatJsonMapper
+import org.openstream.player.data.network.DohDnsResolver
 import org.openstream.player.data.network.Ipv4OnlyDns
+import org.openstream.player.data.network.MirrorSelector
 import org.openstream.player.data.network.SimpleCache
 import org.openstream.player.data.repository.DirectTorrentAggregator
 import org.openstream.player.data.resolver.AllohaVeoResolver
@@ -404,7 +406,8 @@ class ProtocolUnitTests {
               }
             }
         """.trimIndent()
-        val parsedAlloha = CompatJsonMapper.parseAllohaCatalog(JsonParser.parseString(allohaJson))
+        val mapper = CompatJsonMapper(MirrorSelector(DohDnsResolver()))
+        val parsedAlloha = mapper.parseAllohaCatalog(JsonParser.parseString(allohaJson))
         assertEquals(1, parsedAlloha.voices.size)
         assertEquals("Alloha", parsedAlloha.voices.first().provider)
         assertTrue(parsedAlloha.voices.first().isLocked)

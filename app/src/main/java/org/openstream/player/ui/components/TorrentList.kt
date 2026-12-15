@@ -546,10 +546,10 @@ private fun formatTorrentSizeDisplay(entry: TorrentEntry): String {
     if (entry.sizeBytes > 0L) {
         val gb = entry.sizeBytes / (1024.0 * 1024.0 * 1024.0)
         return if (gb >= 1.0) {
-            String.format(Locale("ru", "RU"), "%.2f GB", gb)
+            String.format(Locale.forLanguageTag("ru-RU"), "%.2f GB", gb)
         } else {
             val mb = entry.sizeBytes / (1024.0 * 1024.0)
-            String.format(Locale("ru", "RU"), "%.0f MB", mb)
+            String.format(Locale.forLanguageTag("ru-RU"), "%.0f MB", mb)
         }
     }
     return entry.sizeText.trim()
