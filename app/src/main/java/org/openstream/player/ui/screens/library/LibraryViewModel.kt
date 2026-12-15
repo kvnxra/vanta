@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.openstream.player.core.model.ExternalSubtitle
+import org.openstream.player.core.model.MediaType
 import org.openstream.player.data.local.DownloadSourceType
 import org.openstream.player.data.local.DownloadStatus
 import org.openstream.player.data.local.FavoriteFolderEntity
@@ -27,11 +28,34 @@ import org.openstream.player.player.PlayerExternalSubEntry
 import org.openstream.player.player.PlayerLaunchRequest
 import java.util.UUID
 
+enum class LibrarySortMode(val label: String) {
+    RECENT("Недавние"),
+    TITLE("По названию"),
+    RATING("По рейтингу"),
+    YEAR("По году")
+}
+
+enum class LibraryMediaFilter(val label: String) {
+    ALL("Все"),
+    MOVIE("Фильмы"),
+    SERIES("Сериалы")
+}
+
+enum class DownloadStatusFilter(val label: String) {
+    ALL("Все"),
+    ACTIVE("Активные"),
+    COMPLETED("Скачанные"),
+    FAILED("С ошибкой")
+}
+
 data class LibraryUiState(
     val history: List<WatchHistoryEntity> = emptyList(),
     val folders: List<FavoriteFolderEntity> = emptyList(),
     val favorites: List<FavoriteItemEntity> = emptyList(),
     val selectedFolderId: String? = null,
+    val sortMode: LibrarySortMode = LibrarySortMode.RECENT,
+    val mediaFilter: LibraryMediaFilter = LibraryMediaFilter.ALL,
+    val downloadFilter: DownloadStatusFilter = DownloadStatusFilter.ALL,
     val downloads: List<OfflineDownloadEntity> = emptyList(),
     val volumes: List<StorageVolumeInfo> = emptyList()
 )
@@ -79,6 +103,18 @@ class LibraryViewModel(
 
     fun selectFolder(folderId: String?) {
         _uiState.update { it.copy(selectedFolderId = folderId) }
+    }
+
+    fun selectSortMode(mode: LibrarySortMode) {
+        _uiState.update { it.copy(sortMode = mode) }
+    }
+
+    fun selectMediaFilter(filter: LibraryMediaFilter) {
+        _uiState.update { it.copy(mediaFilter = filter) }
+    }
+
+    fun selectDownloadFilter(filter: DownloadStatusFilter) {
+        _uiState.update { it.copy(downloadFilter = filter) }
     }
 
     fun createFolder(name: String) {
@@ -153,5 +189,28 @@ class LibraryViewModel(
 
     fun deleteDownload(item: OfflineDownloadEntity) {
         viewModelScope.launch { offlineDownloader.remove(item) }
+    }
+
+    companion object {
+        fun matchesMediaFilter(rawMediaType: String, filter: LibraryMediaFilter): Boolean {
+            if (filter == LibraryMediaFilter.ALL) return true
+            val parsed = MediaType.fromRaw(rawMediaType)
+            return when (filter) {
+                LibraryMediaFilter.MOVIE -> parsed == MediaType.MOVIE || parsed == MediaType.CARTOON
+                LibraryMediaFilter.SERIES -> parsed == MediaType.SERIES || parsed == MediaType.ANIME
+                LibraryMediaFilter.ALL -> true
+            }
+        }
+
+        fun matchesDownloadFilter(status: String, filter: DownloadStatusFilter): Boolean {
+            return when (filter) {
+                DownloadStatusFilter.ALL -> true
+                DownloadStatusFilter.ACTIVE -> status == DownloadStatus.QUEUED.name ||
+                    status == DownloadStatus.DOWNLOADING.name ||
+                    status == DownloadStatus.PAUSED.name
+                DownloadStatusFilter.COMPLETED -> status == DownloadStatus.COMPLETED.name
+                DownloadStatusFilter.FAILED -> status == DownloadStatus.FAILED.name
+            }
+        }
     }
 }

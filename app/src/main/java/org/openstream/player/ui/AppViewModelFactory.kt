@@ -25,6 +25,7 @@ class AppViewModelFactory(
                 CatalogViewModel(
                     repository = container.mediaRepository,
                     compatRepository = container.compatMediaRepository,
+                    libraryDao = container.libraryDao,
                     settingsDataStore = container.settingsDataStore
                 ) as T
 

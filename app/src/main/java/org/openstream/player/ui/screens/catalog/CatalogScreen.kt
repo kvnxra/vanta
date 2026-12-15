@@ -1,17 +1,28 @@
 package org.openstream.player.ui.screens.catalog
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -20,20 +31,28 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -47,24 +66,61 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.openstream.player.R
+import org.openstream.player.core.designsystem.CinematicMotion
+import org.openstream.player.core.designsystem.LocalOpenStreamColors
+import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
+import org.openstream.player.core.designsystem.LocalOpenStreamSpacing
+import org.openstream.player.core.designsystem.LocalReducedMotion
+import org.openstream.player.core.designsystem.LocalWindowLayoutMetrics
+import org.openstream.player.core.model.CatalogFilter
+import org.openstream.player.core.model.CatalogItem
+import org.openstream.player.core.model.MediaType
+import org.openstream.player.core.model.MovieDetails
+import org.openstream.player.ui.components.AdaptiveContentContainer
+import org.openstream.player.ui.components.CinematicFilterChip
+import org.openstream.player.ui.components.CinematicSectionHeader
+import org.openstream.player.ui.components.CinematicStatePanel
 import org.openstream.player.ui.components.FilterSheet
+import org.openstream.player.ui.components.MediaImage
 import org.openstream.player.ui.components.PosterCard
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CatalogScreen(
     viewModel: CatalogViewModel,
-    onOpenMovie: (movieId: String, mediaType: String) -> Unit
+    onOpenMovie: (movieId: String, mediaType: String) -> Unit,
+    onOpenSearch: () -> Unit = {},
+    onOpenLibrary: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showFilterSheet by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    val layoutMetrics = LocalWindowLayoutMetrics.current
+    val spacing = LocalOpenStreamSpacing.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    val reducedMotion = LocalReducedMotion.current
+
+    val hasActiveFilter = remember(state.filter) {
+        state.filter.sort != CatalogFilter.DEFAULT_SORT ||
+            state.filter.yearFrom != null ||
+            state.filter.yearTo != null ||
+            state.filter.ratingFrom != null ||
+            state.filter.ratingTo != null ||
+            state.filter.countries.isNotEmpty() ||
+            state.filter.genreIds.isNotEmpty()
+    }
 
     LaunchedEffect(Unit) {
         viewModel.effects.collect { effect ->
@@ -97,12 +153,13 @@ fun CatalogScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_vanta_mark),
                             contentDescription = "Vanta",
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                         Text(
                             text = "Vanta",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
                     }
                 },
@@ -110,11 +167,28 @@ fun CatalogScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 actions = {
-                    IconButton(onClick = { showFilterSheet = true }) {
-                        Icon(Icons.Rounded.FilterList, contentDescription = "Фильтры")
+                    IconButton(onClick = onOpenSearch) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Поиск"
+                        )
                     }
-                    IconButton(onClick = { viewModel.loadInitial() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
+                    IconButton(onClick = { showFilterSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.FilterList,
+                            contentDescription = "Фильтры",
+                            tint = if (hasActiveFilter) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onBackground
+                            }
+                        )
+                    }
+                    IconButton(onClick = onOpenLibrary) {
+                        Icon(
+                            imageVector = Icons.Outlined.BookmarkBorder,
+                            contentDescription = "Библиотека"
+                        )
                     }
                 }
             )
@@ -126,132 +200,213 @@ fun CatalogScreen(
                 .padding(innerPadding)
         ) {
             if (state.sections.isNotEmpty()) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(state.sections, key = { it.id }) { section ->
-                        FilterChip(
-                            selected = section.id == state.selectedSectionId,
-                            onClick = { viewModel.selectSection(section.id) },
-                            label = { Text(section.title) }
-                        )
+                AdaptiveContentContainer {
+                    LazyRow(
+                        contentPadding = PaddingValues(
+                            horizontal = layoutMetrics.horizontalPadding,
+                            vertical = spacing.xs
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xs)
+                    ) {
+                        item(key = "overview") {
+                            CinematicFilterChip(
+                                selected = state.isEditorialOverview,
+                                onClick = { viewModel.selectOverview() },
+                                label = "Обзор"
+                            )
+                        }
+                        items(state.sections, key = { it.id }) { section ->
+                            CinematicFilterChip(
+                                selected = !state.isEditorialOverview && section.id == state.selectedSectionId,
+                                onClick = { viewModel.selectSection(section.id) },
+                                label = section.title
+                            )
+                        }
                     }
                 }
             }
 
-            if (state.isLoading && state.items.isNotEmpty()) {
+            if (state.isLoading && (state.items.isNotEmpty() || state.sectionRails.isNotEmpty())) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainer
                 )
             }
 
-            if (state.errorMessage != null && state.items.isNotEmpty()) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    )
-                ) {
+            if (!state.isEditorialOverview && hasActiveFilter) {
+                AdaptiveContentContainer {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = layoutMetrics.horizontalPadding, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = state.errorMessage ?: "Ошибка обновления каталога",
+                            text = "Активны фильтры каталога",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.weight(1f)
+                            color = MaterialTheme.colorScheme.primary
                         )
-                        TextButton(onClick = { viewModel.loadInitial() }) {
-                            Text("Повторить")
+                        TextButton(onClick = viewModel::resetFilters) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Сбросить")
                         }
                     }
                 }
             }
 
-            when {
-                state.isLoading && state.items.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator()
-                            Text(
-                                text = "Загрузка каталога…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                state.errorMessage != null && state.items.isEmpty() -> {
-                    Column(
+            if (state.errorMessage != null && (state.items.isNotEmpty() || state.sectionRails.isNotEmpty())) {
+                AdaptiveContentContainer {
+                    Surface(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                            .fillMaxWidth()
+                            .padding(horizontal = layoutMetrics.horizontalPadding, vertical = 4.dp),
+                        shape = shapeTokens.card,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WarningAmber,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = state.errorMessage ?: "Ошибка загрузки каталога",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center
-                        )
-                        Button(
-                            onClick = { viewModel.loadInitial() },
-                            modifier = Modifier.padding(top = 14.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Повторить")
+                            Text(
+                                text = state.errorMessage ?: "Ошибка обновления каталога",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { viewModel.loadInitial() }) {
+                                Text("Повторить")
+                            }
                         }
                     }
                 }
+            }
 
-                else -> {
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Adaptive(minSize = 132.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed(
-                            items = state.items,
-                            key = { idx, item -> "${item.id}_$idx" }
-                        ) { _, item ->
-                            PosterCard(
-                                item = item,
-                                ratingSource = state.filter.ratingSource,
-                                onClick = { viewModel.onMovieClick(item) }
+            val isActiveModeLoading = state.isLoading && (
+                (state.isEditorialOverview && state.sectionRails.isEmpty()) ||
+                    (!state.isEditorialOverview && state.items.isEmpty())
+                )
+            val isActiveModeError = state.errorMessage != null && (
+                (state.isEditorialOverview && state.sectionRails.isEmpty()) ||
+                    (!state.isEditorialOverview && state.items.isEmpty())
+                )
+            val contentModeKey = when {
+                isActiveModeLoading -> "loading"
+                isActiveModeError -> "error"
+                state.isEditorialOverview -> "overview"
+                else -> "grid_${state.selectedSectionId}"
+            }
+
+            AnimatedContent(
+                targetState = contentModeKey,
+                transitionSpec = {
+                    fadeIn(CinematicMotion.spec(CinematicMotion.STANDARD_MS, reducedMotion)) togetherWith
+                        fadeOut(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion))
+                },
+                label = "catalog_content_state",
+                modifier = Modifier.weight(1f)
+            ) { mode ->
+                when {
+                    mode == "loading" -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    text = "Загрузка каталога…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    mode == "error" -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CinematicStatePanel(
+                                icon = Icons.Outlined.WarningAmber,
+                                title = "Не удалось загрузить каталог",
+                                description = state.errorMessage,
+                                actionLabel = "Повторить",
+                                onAction = viewModel::loadInitial,
+                                isError = true
                             )
                         }
+                    }
 
-                        if (state.isLoadingMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    CircularProgressIndicator()
+                    mode == "overview" -> {
+                        EditorialHomeContent(
+                            state = state,
+                            onOpenMovie = viewModel::onMovieClick,
+                            onOpenContinue = viewModel::onContinueClick,
+                            onToggleFeaturedFavorite = viewModel::toggleFeaturedFavorite,
+                            onOpenSection = viewModel::selectSection,
+                            onOpenLibrary = onOpenLibrary
+                        )
+                    }
+
+                    state.items.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CinematicStatePanel(
+                                icon = Icons.Outlined.Movie,
+                                title = "Подходящие фильмы и сериалы не найдены",
+                                description = "Измените параметры фильтрации или выберите другой раздел.",
+                                actionLabel = if (hasActiveFilter) "Сбросить фильтры" else "Обновить",
+                                onAction = {
+                                    if (hasActiveFilter) viewModel.resetFilters() else viewModel.loadInitial()
+                                }
+                            )
+                        }
+                    }
+
+                    else -> {
+                        AdaptiveContentContainer {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(layoutMetrics.gridColumns),
+                                contentPadding = PaddingValues(
+                                    horizontal = layoutMetrics.horizontalPadding,
+                                    vertical = spacing.sm
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                                verticalArrangement = Arrangement.spacedBy(spacing.md),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                itemsIndexed(
+                                    items = state.items,
+                                    key = { idx, item -> "${item.id}_$idx" }
+                                ) { _, item ->
+                                    PosterCard(
+                                        item = item,
+                                        ratingSource = state.filter.ratingSource,
+                                        onClick = { viewModel.onMovieClick(item) }
+                                    )
+                                }
+
+                                if (state.isLoadingMore) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -271,5 +426,302 @@ fun CatalogScreen(
             },
             onDismiss = { showFilterSheet = false }
         )
+    }
+}
+
+@Composable
+private fun EditorialHomeContent(
+    state: CatalogUiState,
+    onOpenMovie: (CatalogItem) -> Unit,
+    onOpenContinue: (ContinueWatchingEntry) -> Unit,
+    onToggleFeaturedFavorite: () -> Unit,
+    onOpenSection: (String) -> Unit,
+    onOpenLibrary: () -> Unit
+) {
+    val layoutMetrics = LocalWindowLayoutMetrics.current
+    val spacing = LocalOpenStreamSpacing.current
+    val railPosterWidth = if (layoutMetrics.isCompact) 140.dp else 156.dp
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = spacing.xl),
+        verticalArrangement = Arrangement.spacedBy(spacing.lg)
+    ) {
+        state.featuredItem?.let { featured ->
+            item(key = "featured_${featured.id}") {
+                AdaptiveContentContainer {
+                    FeaturedHeroCard(
+                        item = featured,
+                        details = state.featuredDetails,
+                        sectionTitle = state.featuredSectionTitle,
+                        isFavorite = state.isFeaturedFavorite,
+                        ratingSource = state.filter.ratingSource,
+                        isWide = layoutMetrics.isMediumOrWider,
+                        onWatch = { onOpenMovie(featured) },
+                        onToggleFavorite = onToggleFeaturedFavorite,
+                        modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
+                    )
+                }
+            }
+        }
+
+        if (state.continueWatching.isNotEmpty()) {
+            item(key = "continue_watching") {
+                Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                    AdaptiveContentContainer {
+                        CinematicSectionHeader(
+                            title = "Продолжить просмотр",
+                            actionLabel = "Вся история",
+                            actionIcon = Icons.AutoMirrored.Outlined.ArrowForward,
+                            onAction = onOpenLibrary,
+                            modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
+                        )
+                    }
+                    AdaptiveContentContainer {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+                        ) {
+                            items(state.continueWatching, key = { it.movieId }) { entry ->
+                                PosterCard(
+                                    item = CatalogItem(
+                                        id = entry.movieId,
+                                        title = entry.title,
+                                        mediaType = MediaType.fromRaw(entry.mediaType),
+                                        year = entry.year,
+                                        posterUrl = entry.posterUrl,
+                                        imdbRating = entry.imdbRating
+                                    ),
+                                    progressFraction = entry.progressRatio,
+                                    subtitleOverride = entry.subtitleLabel,
+                                    onClick = { onOpenContinue(entry) },
+                                    modifier = Modifier.width(railPosterWidth)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        items(state.sectionRails, key = { it.section.id }) { rail ->
+            Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                AdaptiveContentContainer {
+                    CinematicSectionHeader(
+                        title = rail.section.title,
+                        actionLabel = "Смотреть всё",
+                        actionIcon = Icons.AutoMirrored.Outlined.ArrowForward,
+                        onAction = { onOpenSection(rail.section.id) },
+                        modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
+                    )
+                }
+                AdaptiveContentContainer {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+                    ) {
+                        items(rail.items, key = { "${rail.section.id}_${it.id}" }) { item ->
+                            PosterCard(
+                                item = item,
+                                ratingSource = state.filter.ratingSource,
+                                onClick = { onOpenMovie(item) },
+                                modifier = Modifier.width(railPosterWidth)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeaturedHeroCard(
+    item: CatalogItem,
+    details: MovieDetails?,
+    sectionTitle: String?,
+    isFavorite: Boolean,
+    ratingSource: String,
+    isWide: Boolean,
+    onWatch: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    val semanticColors = LocalOpenStreamColors.current
+    val heroImage = details?.backdropUrl ?: item.posterUrl ?: details?.posterUrl
+    val bgColor = MaterialTheme.colorScheme.surface
+    val heroHeight = if (isWide) 356.dp else 390.dp
+
+    val typeLabel = when (item.mediaType) {
+        MediaType.SERIES -> "Сериал"
+        MediaType.CARTOON -> "Мультфильм"
+        MediaType.ANIME -> "Аниме"
+        else -> "Фильм"
+    }
+    val eyebrow = buildList {
+        sectionTitle?.takeIf { it.isNotBlank() }?.let { add(it) }
+        add(typeLabel)
+        item.year?.takeIf { it > 0 }?.let { add(it.toString()) }
+    }.joinToString(" · ")
+
+    val genres = (details?.genres?.takeIf { it.isNotEmpty() } ?: item.genres).take(3)
+    val runtime = details?.runtimeMinutes?.takeIf { it > 0 }?.let { "$it мин" }
+    val rating = item.displayRating(ratingSource) ?: details?.imdbRating ?: details?.tmdbRating ?: details?.kpRating
+    val metaLine = buildList {
+        if (genres.isNotEmpty()) add(genres.joinToString(" · "))
+        if (runtime != null) add(runtime)
+    }.joinToString(" · ")
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(heroHeight)
+            .clip(shapeTokens.hero)
+            .background(bgColor)
+            .clickable(onClick = onWatch)
+    ) {
+        MediaImage(
+            url = heroImage,
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            placeholderIcon = Icons.Outlined.Movie,
+            placeholderIconSize = 48.dp,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Editorial tonal scrim toward background for readable typography
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to bgColor.copy(alpha = 0.14f),
+                        0.45f to bgColor.copy(alpha = 0.56f),
+                        1f to bgColor.copy(alpha = 0.96f)
+                    )
+                )
+        )
+        if (isWide) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to bgColor.copy(alpha = 0.92f),
+                            0.52f to bgColor.copy(alpha = 0.55f),
+                            1f to Color.Transparent
+                        )
+                    )
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxHeight()
+                .widthIn(max = 560.dp)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Bottom
+        ) {
+            Text(
+                text = eyebrow.uppercase(Locale.getDefault()),
+                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.2.sp),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = item.title,
+                style = if (isWide) MaterialTheme.typography.displaySmall else MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (metaLine.isNotBlank() || (rating != null && rating > 0f)) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (rating != null && rating > 0f) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Star,
+                                contentDescription = null,
+                                tint = semanticColors.ratingAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.1f", rating),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                    }
+                    if (metaLine.isNotBlank()) {
+                        Text(
+                            text = if (rating != null && rating > 0f) "· $metaLine" else metaLine,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onWatch,
+                    shape = shapeTokens.control,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Смотреть",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = onToggleFavorite,
+                    shape = shapeTokens.control,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Outlined.Bookmark else Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isFavorite) "В коллекции" else "В коллекцию",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
     }
 }

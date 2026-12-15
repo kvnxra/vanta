@@ -3,6 +3,7 @@ package org.openstream.player.ui.screens.detail
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,21 +28,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Theaters
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.Theaters
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -70,17 +79,29 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
+import org.openstream.player.core.designsystem.CinematicMotion
 import org.openstream.player.core.designsystem.LocalOpenStreamColors
+import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
+import org.openstream.player.core.designsystem.LocalOpenStreamSpacing
+import org.openstream.player.core.designsystem.LocalReducedMotion
+import org.openstream.player.core.designsystem.LocalWindowLayoutMetrics
+import org.openstream.player.core.model.MovieDetails
+import org.openstream.player.core.model.PersonCreditBrief
 import org.openstream.player.player.PlayerActivity
+import org.openstream.player.ui.components.AdaptiveContentContainer
+import org.openstream.player.ui.components.CinematicSectionHeader
+import org.openstream.player.ui.components.CinematicStatePanel
 import org.openstream.player.ui.components.EpisodeList
+import org.openstream.player.ui.components.MediaImage
 import org.openstream.player.ui.components.PosterCard
 import org.openstream.player.ui.components.SourcePickerSheet
 import org.openstream.player.ui.components.SourceSelector
 import org.openstream.player.ui.components.TorrentList
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -94,9 +115,15 @@ fun MovieDetailScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    val spacing = LocalOpenStreamSpacing.current
+    val layoutMetrics = LocalWindowLayoutMetrics.current
+    val reducedMotion = LocalReducedMotion.current
 
     var showFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var isOverviewExpanded by remember { mutableStateOf(false) }
+    var canExpandOverview by remember { mutableStateOf(false) }
 
     val isSeries = state.sources.isSeries || state.sources.seasons.isNotEmpty()
     var selectedTab by remember(isSeries) { mutableIntStateOf(0) }
@@ -145,13 +172,14 @@ fun MovieDetailScreen(
                 title = {
                     Text(
                         text = state.movie?.title.orEmpty(),
+                        style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Назад")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -169,15 +197,15 @@ fun MovieDetailScreen(
                         }
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Tune,
+                            imageVector = Icons.Outlined.Tune,
                             contentDescription = "Инспектор источников",
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     IconButton(onClick = { showFolderDialog = true }) {
                         Icon(
-                            imageVector = if (state.isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            contentDescription = "В избранное",
+                            imageVector = if (state.isFavorite) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = "В коллекцию",
                             tint = if (state.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
@@ -193,186 +221,109 @@ fun MovieDetailScreen(
                         .padding(innerPadding),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
 
             state.movie == null -> {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(state.errorMessage ?: "Фильм не найден")
-                    Button(onClick = viewModel::loadAll, modifier = Modifier.padding(top = 12.dp)) {
-                        Text("Повторить")
-                    }
+                    CinematicStatePanel(
+                        icon = Icons.Outlined.WarningAmber,
+                        title = "Не удалось открыть карточку",
+                        description = state.errorMessage ?: "Фильм или сериал не найден.",
+                        actionLabel = "Повторить",
+                        onAction = viewModel::loadAll,
+                        isError = true
+                    )
                 }
             }
 
             else -> {
                 val movie = state.movie!!
+                val hasAnyPlayableSource = state.sources.voices.isNotEmpty() ||
+                    state.sources.seasons.any { s -> s.episodes.any { it.voices.isNotEmpty() } }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(spacing.lg)
                 ) {
                     if (state.isResolvingStream) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainer
+                        )
                     }
 
-                    // Hero Banner + Poster
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        val backdrop = movie.backdropUrl ?: movie.posterUrl
-                        if (backdrop != null) {
-                            AsyncImage(
-                                model = backdrop,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(210.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(210.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color(0x44000000),
-                                        1f to MaterialTheme.colorScheme.background
-                                    )
-                                )
-                        )
+                    // Hero artwork + Header
+                    DetailHeroSection(
+                        movie = movie,
+                        isWide = layoutMetrics.isMediumOrWider,
+                        hasAnyPlayableSource = hasAnyPlayableSource,
+                        isFavorite = state.isFavorite,
+                        onPlay = viewModel::openMovieSourcePicker,
+                        onTrailer = viewModel::openTrailer,
+                        onDownload = viewModel::downloadPrimaryOffline,
+                        onOpenFolders = { showFolderDialog = true }
+                    )
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .align(Alignment.BottomStart),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            AsyncImage(
-                                model = movie.posterUrl,
-                                contentDescription = movie.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .width(108.dp)
-                                    .aspectRatio(2f / 3f)
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            )
+                    // Overview (expandable)
+                    movie.overview?.trim()?.takeIf { it.isNotEmpty() }?.let { desc ->
+                        AdaptiveContentContainer {
                             Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                modifier = Modifier
+                                    .padding(horizontal = layoutMetrics.horizontalPadding)
+                                    .then(
+                                        if (reducedMotion) Modifier
+                                        else Modifier.animateContentSize(
+                                            animationSpec = CinematicMotion.spec(CinematicMotion.STANDARD_MS, false)
+                                        )
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = movie.title,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                movie.originalTitle?.takeIf { it != movie.title }?.let {
-                                    Text(
-                                        text = it,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    movie.imdbRating?.let {
-                                        RatingPill("IMDb", it, semanticColors.ratingGold)
-                                    }
-                                    movie.tmdbRating?.let {
-                                        RatingPill("TMDB", it, MaterialTheme.colorScheme.primary)
-                                    }
-                                    movie.kpRating?.let {
-                                        RatingPill("КП", it, semanticColors.warning)
-                                    }
-                                    movie.ageRating?.takeIf { it > 0 }?.let { age ->
-                                        Surface(
-                                            shape = MaterialTheme.shapes.extraSmall,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                                        ) {
-                                            Text(
-                                                text = "${age}+",
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = if (isOverviewExpanded) Int.MAX_VALUE else 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                    onTextLayout = { res ->
+                                        if (!isOverviewExpanded) {
+                                            canExpandOverview = res.hasVisualOverflow
                                         }
                                     }
+                                )
+                                if (canExpandOverview || isOverviewExpanded) {
+                                    TextButton(
+                                        onClick = { isOverviewExpanded = !isOverviewExpanded },
+                                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 44.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isOverviewExpanded) "Свернуть" else "Подробнее",
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = if (isOverviewExpanded) {
+                                                Icons.Outlined.ExpandLess
+                                            } else {
+                                                Icons.Outlined.ExpandMore
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    }
-
-                    // Metadata & Quick Actions
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        val subLine = buildList {
-                            movie.year?.let { add(it.toString()) }
-                            movie.runtimeMinutes?.takeIf { it > 0 }?.let { add("$it мин") }
-                            if (movie.countries.isNotEmpty()) add(movie.countries.joinToString(", "))
-                            if (movie.genres.isNotEmpty()) add(movie.genres.joinToString(", "))
-                        }.joinToString(" • ")
-
-                        if (subLine.isNotBlank()) {
-                            Text(
-                                text = subLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val hasAnyPlayableSource = state.sources.voices.isNotEmpty() ||
-                                state.sources.seasons.any { s -> s.episodes.any { it.voices.isNotEmpty() } }
-                            if (hasAnyPlayableSource) {
-                                Button(onClick = viewModel::openMovieSourcePicker) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Смотреть")
-                                }
-                            }
-                            if (!movie.trailerKey.isNullOrBlank()) {
-                                OutlinedButton(onClick = viewModel::openTrailer) {
-                                    Icon(Icons.Rounded.Theaters, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Трейлер")
-                                }
-                            }
-                            OutlinedButton(onClick = viewModel::downloadPrimaryOffline) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Скачать")
-                            }
-                            OutlinedButton(onClick = { showFolderDialog = true }) {
-                                Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (state.isFavorite) "В папке" else "Избранное")
-                            }
-                        }
-
-                        movie.overview?.takeIf { it.isNotBlank() }?.let { desc ->
-                            Text(
-                                text = desc,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
                         }
                     }
 
@@ -393,66 +344,70 @@ fun MovieDetailScreen(
                         }
                     }
 
-                    PrimaryScrollableTabRow(
-                        selectedTabIndex = safeTabIdx,
-                        containerColor = MaterialTheme.colorScheme.background,
-                        edgePadding = 16.dp
-                    ) {
-                        tabs.forEachIndexed { idx, title ->
-                            Tab(
-                                selected = safeTabIdx == idx,
-                                onClick = { selectedTab = idx },
-                                text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            )
-                        }
-                    }
+                    AdaptiveContentContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(spacing.md)) {
+                            PrimaryScrollableTabRow(
+                                selectedTabIndex = safeTabIdx,
+                                containerColor = MaterialTheme.colorScheme.background,
+                                edgePadding = layoutMetrics.horizontalPadding
+                            ) {
+                                tabs.forEachIndexed { idx, title ->
+                                    Tab(
+                                        selected = safeTabIdx == idx,
+                                        onClick = { selectedTab = idx },
+                                        text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    )
+                                }
+                            }
 
-                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        when {
-                            currentLabel.startsWith("Серии") -> {
-                                EpisodeList(
-                                    seasons = state.sources.seasons,
-                                    selectedSeason = state.selectedSeason,
-                                    watchedKeys = state.watchedEpisodeKeys,
-                                    episodeProgressRatios = state.episodeProgressRatios,
-                                    onSelectSeason = viewModel::selectSeason,
-                                    onPlayEpisode = viewModel::openEpisodeSourcePicker,
-                                    onContinueEpisode = viewModel::continueEpisode,
-                                    onDownloadEpisode = viewModel::downloadEpisode
-                                )
-                            }
-                            currentLabel.startsWith("Озвучки") -> {
-                                SourceSelector(
-                                    voices = state.sources.voices,
-                                    hasTorrents = state.torrents.isNotEmpty(),
-                                    errorNotice = state.streamErrorNotice,
-                                    selectedQuality = state.preferredQuality,
-                                    lastPlayedVoiceKey = state.lastRootVoiceKey,
-                                    onSelectQuality = viewModel::selectPreferredQuality,
-                                    onPlayVoice = { voice -> viewModel.playVoice(voice) },
-                                    onDownloadVoice = { voice -> viewModel.downloadVoice(voice) },
-                                    onRetryWithNewSessionId = viewModel::retryWithNewDeviceId,
-                                    onSwitchToTorrents = {
-                                        val torrIdx = tabs.indexOfFirst { it.startsWith("Торренты") }
-                                        if (torrIdx >= 0) selectedTab = torrIdx
+                            Box(modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)) {
+                                when {
+                                    currentLabel.startsWith("Серии") -> {
+                                        EpisodeList(
+                                            seasons = state.sources.seasons,
+                                            selectedSeason = state.selectedSeason,
+                                            watchedKeys = state.watchedEpisodeKeys,
+                                            episodeProgressRatios = state.episodeProgressRatios,
+                                            onSelectSeason = viewModel::selectSeason,
+                                            onPlayEpisode = viewModel::openEpisodeSourcePicker,
+                                            onContinueEpisode = viewModel::continueEpisode,
+                                            onDownloadEpisode = viewModel::downloadEpisode
+                                        )
                                     }
-                                )
-                            }
-                            else -> {
-                                TorrentList(
-                                    torrents = state.torrents,
-                                    hideScreenOnly = state.hideScreenOnly,
-                                    onToggleHideScreenOnly = viewModel::toggleHideScreenOnly,
-                                    onPlayTorrent = viewModel::playTorrent,
-                                    onDownloadTorrent = viewModel::downloadTorrent,
-                                    searchQuery = state.torrentSearchQuery,
-                                    onSearchQueryChange = viewModel::onTorrentSearchQueryChange,
-                                    onSearchSubmit = { q -> viewModel.searchTorrents(q) },
-                                    isSearching = state.isSearchingTorrents,
-                                    launchedTorrentKeys = state.launchedTorrentKeys,
-                                    lastTorrentKey = state.lastTorrentKey,
-                                    torrServerWarning = state.torrServerWarning
-                                )
+                                    currentLabel.startsWith("Озвучки") -> {
+                                        SourceSelector(
+                                            voices = state.sources.voices,
+                                            hasTorrents = state.torrents.isNotEmpty(),
+                                            errorNotice = state.streamErrorNotice,
+                                            selectedQuality = state.preferredQuality,
+                                            lastPlayedVoiceKey = state.lastRootVoiceKey,
+                                            onSelectQuality = viewModel::selectPreferredQuality,
+                                            onPlayVoice = { voice -> viewModel.playVoice(voice) },
+                                            onDownloadVoice = { voice -> viewModel.downloadVoice(voice) },
+                                            onRetryWithNewSessionId = viewModel::retryWithNewDeviceId,
+                                            onSwitchToTorrents = {
+                                                val torrIdx = tabs.indexOfFirst { it.startsWith("Торренты") }
+                                                if (torrIdx >= 0) selectedTab = torrIdx
+                                            }
+                                        )
+                                    }
+                                    else -> {
+                                        TorrentList(
+                                            torrents = state.torrents,
+                                            hideScreenOnly = state.hideScreenOnly,
+                                            onToggleHideScreenOnly = viewModel::toggleHideScreenOnly,
+                                            onPlayTorrent = viewModel::playTorrent,
+                                            onDownloadTorrent = viewModel::downloadTorrent,
+                                            searchQuery = state.torrentSearchQuery,
+                                            onSearchQueryChange = viewModel::onTorrentSearchQueryChange,
+                                            onSearchSubmit = { q -> viewModel.searchTorrents(q) },
+                                            isSearching = state.isSearchingTorrents,
+                                            launchedTorrentKeys = state.launchedTorrentKeys,
+                                            lastTorrentKey = state.lastTorrentKey,
+                                            torrServerWarning = state.torrServerWarning
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -460,77 +415,52 @@ fun MovieDetailScreen(
                     // Cast & Crew
                     val people = (movie.directors + movie.cast).distinctBy { it.id }
                     if (people.isNotEmpty()) {
-                        Text(
-                            text = "В ролях и создатели",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(people, key = { it.id }) { person ->
-                                Column(
-                                    modifier = Modifier
-                                        .width(86.dp)
-                                        .clickable { viewModel.openPerson(person.id) },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        AdaptiveContentContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                                CinematicSectionHeader(
+                                    title = "В ролях и создатели",
+                                    modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(68.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (person.photoUrl != null) {
-                                            AsyncImage(
-                                                model = person.photoUrl,
-                                                contentDescription = person.name,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Icon(Icons.Rounded.Person, contentDescription = null)
-                                        }
+                                    items(people, key = { it.id }) { person ->
+                                        PersonCreditItem(
+                                            person = person,
+                                            onClick = { viewModel.openPerson(person.id) }
+                                        )
                                     }
-                                    Text(
-                                        text = person.name,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                         }
                     }
 
-                    // Similar
+                    // Recommendations / Similar
                     if (movie.similar.isNotEmpty()) {
-                        Text(
-                            text = "Похожие",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(movie.similar, key = { it.id }) { sim ->
-                                Box(modifier = Modifier.width(128.dp)) {
-                                    PosterCard(
-                                        item = sim,
-                                        onClick = { viewModel.openSimilar(sim.id, sim.mediaType.apiValue) }
-                                    )
+                        AdaptiveContentContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                                CinematicSectionHeader(
+                                    title = "Рекомендации",
+                                    modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
+                                    horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+                                ) {
+                                    items(movie.similar, key = { it.id }) { sim ->
+                                        PosterCard(
+                                            item = sim,
+                                            onClick = { viewModel.openSimilar(sim.id, sim.mediaType.apiValue) },
+                                            modifier = Modifier.width(if (layoutMetrics.isCompact) 136.dp else 152.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(spacing.lg))
                 }
             }
         }
@@ -539,26 +469,43 @@ fun MovieDetailScreen(
     if (showFolderDialog) {
         AlertDialog(
             onDismissRequest = { showFolderDialog = false },
-            title = { Text("Сохранить в папку избранного") },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Сохранить в коллекцию") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.folders.forEach { folder ->
-                        val selected = state.isFavorite && state.favoriteFolderId == folder.id
-                        AssistChip(
-                            onClick = {
-                                viewModel.toggleFavorite(folder.id)
-                                showFolderDialog = false
-                            },
-                            label = {
-                                Text(if (selected) "${folder.name} (удалить)" else folder.name)
-                            }
-                        )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        state.folders.forEach { folder ->
+                            val selected = state.isFavorite && state.favoriteFolderId == folder.id
+                            AssistChip(
+                                onClick = {
+                                    viewModel.toggleFavorite(folder.id)
+                                    showFolderDialog = false
+                                },
+                                shape = shapeTokens.chip,
+                                leadingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                label = {
+                                    Text(if (selected) "${folder.name} (убрать)" else folder.name)
+                                }
+                            )
+                        }
                     }
                     OutlinedTextField(
                         value = newFolderName,
                         onValueChange = { newFolderName = it },
                         label = { Text("Новая папка") },
                         singleLine = true,
+                        shape = shapeTokens.control,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -611,21 +558,287 @@ fun MovieDetailScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailHeroSection(
+    movie: MovieDetails,
+    isWide: Boolean,
+    hasAnyPlayableSource: Boolean,
+    isFavorite: Boolean,
+    onPlay: () -> Unit,
+    onTrailer: () -> Unit,
+    onDownload: () -> Unit,
+    onOpenFolders: () -> Unit
+) {
+    val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    val spacing = LocalOpenStreamSpacing.current
+    val layoutMetrics = LocalWindowLayoutMetrics.current
+    val bgColor = MaterialTheme.colorScheme.background
+    val backdrop = movie.backdropUrl ?: movie.posterUrl
+
+    val subLine = buildList {
+        movie.year?.takeIf { it > 0 }?.let { add(it.toString()) }
+        movie.runtimeMinutes?.takeIf { it > 0 }?.let { add("$it мин") }
+        if (movie.countries.isNotEmpty()) add(movie.countries.joinToString(", "))
+        if (movie.genres.isNotEmpty()) add(movie.genres.joinToString(" · "))
+    }.joinToString(" · ")
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        // Wide background artwork blending smoothly into #111219
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isWide) 320.dp else 250.dp)
+        ) {
+            MediaImage(
+                url = backdrop,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                placeholderIcon = Icons.Outlined.Movie,
+                placeholderIconSize = 48.dp,
+                containerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to bgColor.copy(alpha = 0.22f),
+                            0.55f to bgColor.copy(alpha = 0.72f),
+                            1f to bgColor
+                        )
+                    )
+            )
+        }
+
+        AdaptiveContentContainer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = if (isWide) 110.dp else 108.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = layoutMetrics.horizontalPadding),
+                verticalArrangement = Arrangement.spacedBy(spacing.md)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    MediaImage(
+                        url = movie.posterUrl,
+                        contentDescription = movie.title,
+                        contentScale = ContentScale.Crop,
+                        placeholderIcon = Icons.Outlined.Movie,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .width(if (isWide) 156.dp else 116.dp)
+                            .aspectRatio(spacing.posterAspectRatio)
+                            .clip(shapeTokens.poster)
+                    )
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = movie.title,
+                            style = if (isWide) {
+                                MaterialTheme.typography.displaySmall
+                            } else {
+                                MaterialTheme.typography.headlineMedium
+                            },
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        movie.originalTitle?.takeIf { it.isNotBlank() && it != movie.title }?.let { orig ->
+                            Text(
+                                text = orig,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            movie.imdbRating?.takeIf { it > 0f }?.let {
+                                RatingPill("IMDb", it, semanticColors.ratingAccent)
+                            }
+                            movie.tmdbRating?.takeIf { it > 0f }?.let {
+                                RatingPill("TMDB", it, MaterialTheme.colorScheme.secondary)
+                            }
+                            movie.kpRating?.takeIf { it > 0f }?.let {
+                                RatingPill("КП", it, MaterialTheme.colorScheme.tertiary)
+                            }
+                            movie.ageRating?.takeIf { it > 0 }?.let { age ->
+                                Surface(
+                                    shape = shapeTokens.badge,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        text = "${age}+",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (subLine.isNotBlank()) {
+                    Text(
+                        text = subLine,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // Prominent primary action + clean secondary actions
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (hasAnyPlayableSource) {
+                        Button(
+                            onClick = onPlay,
+                            shape = shapeTokens.control,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .then(if (isWide) Modifier else Modifier.fillMaxWidth())
+                                .heightIn(min = 52.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Смотреть",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!movie.trailerKey.isNullOrBlank()) {
+                            FilledTonalButton(
+                                onClick = onTrailer,
+                                shape = shapeTokens.control,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Outlined.Theaters, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Трейлер")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onDownload,
+                            shape = shapeTokens.control,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Скачать")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenFolders,
+                            shape = shapeTokens.control,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isFavorite) "В коллекции" else "В коллекцию")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonCreditItem(
+    person: PersonCreditBrief,
+    onClick: () -> Unit
+) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    val roleLine = person.character?.takeIf { it.isNotBlank() }
+        ?: person.role?.takeIf { it.isNotBlank() }
+
+    Column(
+        modifier = Modifier
+            .width(92.dp)
+            .clip(shapeTokens.control)
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        MediaImage(
+            url = person.photoUrl,
+            contentDescription = person.name,
+            contentScale = ContentScale.Crop,
+            placeholderIcon = Icons.Outlined.Person,
+            placeholderIconSize = 28.dp,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .size(68.dp)
+                .clip(CircleShape)
+        )
+        Text(
+            text = person.name,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!roleLine.isNullOrBlank()) {
+            Text(
+                text = roleLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 @Composable
 private fun RatingPill(label: String, value: Float, color: Color) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     Surface(
-        shape = MaterialTheme.shapes.extraSmall,
+        shape = shapeTokens.badge,
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(Icons.Rounded.Star, contentDescription = null, tint = color, modifier = Modifier.size(12.dp))
+            Icon(
+                imageVector = Icons.Outlined.Star,
+                contentDescription = null,
+                tint = color,
+                modifier = Modifier.size(14.dp)
+            )
             Text(
-                text = "$label ${String.format("%.1f", value)}",
-                style = MaterialTheme.typography.labelSmall
+                text = "$label ${String.format(Locale.US, "%.1f", value)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }

@@ -70,6 +70,9 @@ interface LibraryDao {
     suspend fun getProgress(id: String): WatchProgressEntity?
 
     @Query("SELECT * FROM watch_progress ORDER BY updatedAt DESC")
+    fun observeAllProgress(): Flow<List<WatchProgressEntity>>
+
+    @Query("SELECT * FROM watch_progress ORDER BY updatedAt DESC")
     suspend fun getAllProgressOnce(): List<WatchProgressEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

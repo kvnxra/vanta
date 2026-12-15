@@ -8,27 +8,29 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.openstream.player.core.designsystem.LocalOpenStreamColors
+import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
 import org.openstream.player.core.model.TorrentEntry
 import org.openstream.player.data.repository.DirectTorrentAggregator
 import java.util.Locale
@@ -60,7 +63,13 @@ enum class TorrentUiSortMode(val label: String) {
     DATE("По дате")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private data class TorrentFilterState(
+    val sortMode: TorrentUiSortMode = TorrentUiSortMode.DEFAULT,
+    val selectedSeason: Int? = null,
+    val selectedQualities: Set<String> = emptySet(),
+    val selectedVoice: String? = null
+)
+
 @Composable
 fun TorrentList(
     torrents: List<TorrentEntry>,
@@ -77,12 +86,154 @@ fun TorrentList(
     lastTorrentKey: String? = null,
     torrServerWarning: String? = null
 ) {
-    val semanticColors = LocalOpenStreamColors.current
+    var filterState by remember { mutableStateOf(TorrentFilterState()) }
+    val filtered = rememberFilteredTorrents(torrents, hideScreenOnly, filterState)
 
-    var sortMode by remember { mutableStateOf(TorrentUiSortMode.DEFAULT) }
-    var selectedSeason by remember { mutableStateOf<Int?>(null) }
-    var selectedQualities by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var selectedVoice by remember { mutableStateOf<String?>(null) }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        TorrentControlsSection(
+            torrents = torrents,
+            hideScreenOnly = hideScreenOnly,
+            onToggleHideScreenOnly = onToggleHideScreenOnly,
+            filterState = filterState,
+            onFilterStateChange = { filterState = it },
+            searchQuery = searchQuery,
+            onSearchQueryChange = onSearchQueryChange,
+            onSearchSubmit = onSearchSubmit,
+            isSearching = isSearching,
+            torrServerWarning = torrServerWarning
+        )
+
+        if (filtered.isEmpty()) {
+            CinematicStatePanel(
+                icon = Icons.Outlined.Search,
+                title = "Раздачи не найдены",
+                description = "Попробуйте отключить фильтр или изменить запрос."
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                filtered.forEach { torrent ->
+                    TorrentEntryCard(
+                        torrent = torrent,
+                        launchedTorrentKeys = launchedTorrentKeys,
+                        lastTorrentKey = lastTorrentKey,
+                        onPlay = { onPlayTorrent(torrent) },
+                        onDownload = { onDownloadTorrent(torrent) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LazyTorrentList(
+    torrents: List<TorrentEntry>,
+    hideScreenOnly: Boolean,
+    onToggleHideScreenOnly: (Boolean) -> Unit,
+    onPlayTorrent: (TorrentEntry) -> Unit,
+    onDownloadTorrent: (TorrentEntry) -> Unit,
+    modifier: Modifier = Modifier,
+    launchedTorrentKeys: Set<String> = emptySet(),
+    lastTorrentKey: String? = null,
+    torrServerWarning: String? = null
+) {
+    var filterState by remember { mutableStateOf(TorrentFilterState()) }
+    val filtered = rememberFilteredTorrents(torrents, hideScreenOnly, filterState)
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "torrent_controls") {
+            TorrentControlsSection(
+                torrents = torrents,
+                hideScreenOnly = hideScreenOnly,
+                onToggleHideScreenOnly = onToggleHideScreenOnly,
+                filterState = filterState,
+                onFilterStateChange = { filterState = it },
+                searchQuery = null,
+                onSearchQueryChange = null,
+                onSearchSubmit = null,
+                isSearching = false,
+                torrServerWarning = torrServerWarning
+            )
+        }
+
+        if (filtered.isEmpty()) {
+            item(key = "torrent_empty") {
+                CinematicStatePanel(
+                    icon = Icons.Outlined.Search,
+                    title = "Подходящие раздачи не найдены",
+                    description = "Измените фильтры качества, озвучки или обновите поиск."
+                )
+            }
+        } else {
+            items(
+                items = filtered,
+                key = { entry -> "${torrentKey(entry)}_${entry.title.hashCode()}" }
+            ) { torrent ->
+                TorrentEntryCard(
+                    torrent = torrent,
+                    launchedTorrentKeys = launchedTorrentKeys,
+                    lastTorrentKey = lastTorrentKey,
+                    onPlay = { onPlayTorrent(torrent) },
+                    onDownload = { onDownloadTorrent(torrent) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberFilteredTorrents(
+    torrents: List<TorrentEntry>,
+    hideScreenOnly: Boolean,
+    filterState: TorrentFilterState
+): List<TorrentEntry> {
+    return remember(torrents, hideScreenOnly, filterState) {
+        val base = torrents.filter { entry ->
+            val screenOk = !hideScreenOnly || !entry.isScreen
+            val seasonOk = filterState.selectedSeason == null ||
+                (entry.season ?: DirectTorrentAggregator.inferSeasonFromTitle(entry.title)) == filterState.selectedSeason
+            val qBadge = normalizeTorrentQualityBadge(entry)
+            val qualityOk = filterState.selectedQualities.isEmpty() ||
+                (qBadge != null && filterState.selectedQualities.any { it.equals(qBadge, ignoreCase = true) }) ||
+                filterState.selectedQualities.any { q -> entry.title.contains(q.removeSuffix("p"), ignoreCase = true) }
+            val voices = extractTorrentVoices(entry)
+            val voiceOk = filterState.selectedVoice == null ||
+                voices.any { it.equals(filterState.selectedVoice, ignoreCase = true) } ||
+                entry.title.contains(filterState.selectedVoice, ignoreCase = true)
+            screenOk && seasonOk && qualityOk && voiceOk
+        }
+        when (filterState.sortMode) {
+            TorrentUiSortMode.DEFAULT -> base
+            TorrentUiSortMode.SEEDS -> base.sortedByDescending { it.seeders }
+            TorrentUiSortMode.SIZE -> base.sortedByDescending { it.sizeBytes }
+            TorrentUiSortMode.DATE -> base.sortedByDescending { it.publishedTimestamp }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TorrentControlsSection(
+    torrents: List<TorrentEntry>,
+    hideScreenOnly: Boolean,
+    onToggleHideScreenOnly: (Boolean) -> Unit,
+    filterState: TorrentFilterState,
+    onFilterStateChange: (TorrentFilterState) -> Unit,
+    searchQuery: String?,
+    onSearchQueryChange: ((String) -> Unit)?,
+    onSearchSubmit: ((String) -> Unit)?,
+    isSearching: Boolean,
+    torrServerWarning: String?
+) {
+    val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
 
     var showSortMenu by remember { mutableStateOf(false) }
     var showSeasonMenu by remember { mutableStateOf(false) }
@@ -94,47 +245,13 @@ fun TorrentList(
             .distinct()
             .sorted()
     }
-
     val availableVoices = remember(torrents) {
         torrents.flatMap { extractTorrentVoices(it) }
             .distinct()
             .sorted()
     }
 
-    val filtered = remember(
-        torrents,
-        hideScreenOnly,
-        sortMode,
-        selectedSeason,
-        selectedQualities,
-        selectedVoice
-    ) {
-        val base = torrents.filter { entry ->
-            val screenOk = !hideScreenOnly || !entry.isScreen
-            val seasonOk = selectedSeason == null ||
-                (entry.season ?: DirectTorrentAggregator.inferSeasonFromTitle(entry.title)) == selectedSeason
-            val qBadge = normalizeTorrentQualityBadge(entry)
-            val qualityOk = selectedQualities.isEmpty() ||
-                (qBadge != null && selectedQualities.any { it.equals(qBadge, ignoreCase = true) }) ||
-                selectedQualities.any { q -> entry.title.contains(q.removeSuffix("p"), ignoreCase = true) }
-            val voices = extractTorrentVoices(entry)
-            val voiceOk = selectedVoice == null ||
-                voices.any { it.equals(selectedVoice, ignoreCase = true) } ||
-                entry.title.contains(selectedVoice!!, ignoreCase = true)
-            screenOk && seasonOk && qualityOk && voiceOk
-        }
-        when (sortMode) {
-            TorrentUiSortMode.DEFAULT -> base
-            TorrentUiSortMode.SEEDS -> base.sortedByDescending { it.seeders }
-            TorrentUiSortMode.SIZE -> base.sortedByDescending { it.sizeBytes }
-            TorrentUiSortMode.DATE -> base.sortedByDescending { it.publishedTimestamp }
-        }
-    }
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (searchQuery != null && onSearchQueryChange != null && onSearchSubmit != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -146,16 +263,18 @@ fun TorrentList(
                     onValueChange = onSearchQueryChange,
                     modifier = Modifier.weight(1f),
                     singleLine = true,
+                    shape = shapeTokens.control,
                     placeholder = { Text("Поиск по раздачам") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onSearchSubmit(searchQuery) })
                 )
                 FilledTonalButton(
                     onClick = { onSearchSubmit(searchQuery) },
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    shape = shapeTokens.control,
+                    modifier = Modifier.heightIn(min = 52.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
+                        imageVector = Icons.Outlined.Search,
                         contentDescription = "Искать раздачи",
                         modifier = Modifier.size(20.dp)
                     )
@@ -164,24 +283,27 @@ fun TorrentList(
         }
 
         if (isSearching) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainer
+            )
         }
 
         if (!torrServerWarning.isNullOrBlank()) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                )
+            Surface(
+                shape = shapeTokens.card,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(12.dp),
+                        .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
+                        imageVector = Icons.Outlined.WarningAmber,
                         contentDescription = null,
                         tint = semanticColors.warning
                     )
@@ -194,30 +316,30 @@ fun TorrentList(
             }
         }
 
-        // Row 1: Без экранок + Сорт.
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
+            CinematicFilterChip(
                 selected = hideScreenOnly,
                 onClick = { onToggleHideScreenOnly(!hideScreenOnly) },
-                label = { Text("Без экранок") }
+                label = "Без экранок"
             )
 
             Box {
                 OutlinedButton(
                     onClick = { showSortMenu = true },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.height(34.dp)
+                    shape = shapeTokens.chip,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 40.dp)
                 ) {
                     Text(
-                        text = "Сорт.: ${sortMode.label}",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Сорт.: ${filterState.sortMode.label}",
+                        style = MaterialTheme.typography.labelLarge,
                         maxLines = 1
                     )
-                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(
                     expanded = showSortMenu,
@@ -227,54 +349,50 @@ fun TorrentList(
                         DropdownMenuItem(
                             text = { Text(mode.label) },
                             onClick = {
-                                sortMode = mode
+                                onFilterStateChange(filterState.copy(sortMode = mode))
                                 showSortMenu = false
                             }
                         )
                     }
                 }
             }
-        }
 
-        // Row 2: Сезон + Кач. (multi-select) + Озвуч.
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box {
-                OutlinedButton(
-                    onClick = { showSeasonMenu = true },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    val label = selectedSeason?.let { "Сезон $it" } ?: "Все сезоны"
-                    Text(
-                        text = "Сезон: $label",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
-                    )
-                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-                DropdownMenu(
-                    expanded = showSeasonMenu,
-                    onDismissRequest = { showSeasonMenu = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Все сезоны") },
-                        onClick = {
-                            selectedSeason = null
-                            showSeasonMenu = false
-                        }
-                    )
-                    availableSeasons.forEach { seasonNum ->
+            if (availableSeasons.isNotEmpty()) {
+                Box {
+                    OutlinedButton(
+                        onClick = { showSeasonMenu = true },
+                        shape = shapeTokens.chip,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 40.dp)
+                    ) {
+                        val label = filterState.selectedSeason?.let { "Сезон $it" } ?: "Все сезоны"
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1
+                        )
+                        Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(
+                        expanded = showSeasonMenu,
+                        onDismissRequest = { showSeasonMenu = false }
+                    ) {
                         DropdownMenuItem(
-                            text = { Text("Сезон $seasonNum") },
+                            text = { Text("Все сезоны") },
                             onClick = {
-                                selectedSeason = seasonNum
+                                onFilterStateChange(filterState.copy(selectedSeason = null))
                                 showSeasonMenu = false
                             }
                         )
+                        availableSeasons.forEach { seasonNum ->
+                            DropdownMenuItem(
+                                text = { Text("Сезон $seasonNum") },
+                                onClick = {
+                                    onFilterStateChange(filterState.copy(selectedSeason = seasonNum))
+                                    showSeasonMenu = false
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -282,20 +400,21 @@ fun TorrentList(
             Box {
                 OutlinedButton(
                     onClick = { showQualityMenu = true },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.height(34.dp)
+                    shape = shapeTokens.chip,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 40.dp)
                 ) {
-                    val qSummary = if (selectedQualities.isEmpty()) {
+                    val qSummary = if (filterState.selectedQualities.isEmpty()) {
                         "Все"
                     } else {
-                        selectedQualities.joinToString(",")
+                        filterState.selectedQualities.joinToString(",")
                     }
                     Text(
-                        text = "Кач.: $qSummary",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Качество: $qSummary",
+                        style = MaterialTheme.typography.labelLarge,
                         maxLines = 1
                     )
-                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(
                     expanded = showQualityMenu,
@@ -304,217 +423,211 @@ fun TorrentList(
                     DropdownMenuItem(
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = selectedQualities.isEmpty(),
-                                    onCheckedChange = null
-                                )
+                                Checkbox(checked = filterState.selectedQualities.isEmpty(), onCheckedChange = null)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Все")
                             }
                         },
-                        onClick = {
-                            selectedQualities = emptySet()
-                        }
+                        onClick = { onFilterStateChange(filterState.copy(selectedQualities = emptySet())) }
                     )
                     listOf("2160p", "1080p", "720p", "480p").forEach { q ->
-                        val checked = selectedQualities.contains(q)
+                        val checked = filterState.selectedQualities.contains(q)
                         DropdownMenuItem(
                             text = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = null
-                                    )
+                                    Checkbox(checked = checked, onCheckedChange = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text(q)
                                 }
                             },
                             onClick = {
-                                selectedQualities = if (checked) {
-                                    selectedQualities - q
-                                } else {
-                                    selectedQualities + q
-                                }
+                                val next = if (checked) filterState.selectedQualities - q else filterState.selectedQualities + q
+                                onFilterStateChange(filterState.copy(selectedQualities = next))
                             }
                         )
                     }
                 }
             }
 
-            Box {
-                OutlinedButton(
-                    onClick = { showVoiceMenu = true },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Text(
-                        text = "Озвуч.: ${selectedVoice ?: "Все"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-                DropdownMenu(
-                    expanded = showVoiceMenu,
-                    onDismissRequest = { showVoiceMenu = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Все") },
-                        onClick = {
-                            selectedVoice = null
-                            showVoiceMenu = false
-                        }
-                    )
-                    availableVoices.forEach { voiceName ->
+            if (availableVoices.isNotEmpty()) {
+                Box {
+                    OutlinedButton(
+                        onClick = { showVoiceMenu = true },
+                        shape = shapeTokens.chip,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 40.dp)
+                    ) {
+                        Text(
+                            text = "Озвучка: ${filterState.selectedVoice ?: "Все"}",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(
+                        expanded = showVoiceMenu,
+                        onDismissRequest = { showVoiceMenu = false }
+                    ) {
                         DropdownMenuItem(
-                            text = { Text(voiceName) },
+                            text = { Text("Все") },
                             onClick = {
-                                selectedVoice = voiceName
+                                onFilterStateChange(filterState.copy(selectedVoice = null))
                                 showVoiceMenu = false
                             }
                         )
+                        availableVoices.forEach { voiceName ->
+                            DropdownMenuItem(
+                                text = { Text(voiceName) },
+                                onClick = {
+                                    onFilterStateChange(filterState.copy(selectedVoice = voiceName))
+                                    showVoiceMenu = false
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
 
-        if (filtered.isEmpty()) {
+@Composable
+private fun TorrentEntryCard(
+    torrent: TorrentEntry,
+    launchedTorrentKeys: Set<String>,
+    lastTorrentKey: String?,
+    onPlay: () -> Unit,
+    onDownload: () -> Unit
+) {
+    val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    val entryKey = torrentKey(torrent)
+    val isLastLaunched = lastTorrentKey != null && lastTorrentKey == entryKey
+    val wasLaunched = launchedTorrentKeys.contains(entryKey)
+    val qualityBadge = normalizeTorrentQualityBadge(torrent)
+    val sizeLabel = formatTorrentSizeDisplay(torrent)
+
+    val metaParts = buildList {
+        if (!qualityBadge.isNullOrBlank()) add(qualityBadge)
+        if (sizeLabel.isNotBlank()) add(sizeLabel)
+        torrent.tracker?.takeIf { it.isNotBlank() }?.let { add(it) }
+        torrent.publishedAt?.takeIf { it.isNotBlank() }?.let { add(it) }
+    }.joinToString(" · ")
+
+    Surface(
+        onClick = onPlay,
+        shape = shapeTokens.card,
+        color = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Text(
-                text = "Подходящие раздачи не найдены.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = torrent.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                filtered.forEach { torrent ->
-                    val entryKey = torrentKey(torrent)
-                    val isLastLaunched = lastTorrentKey != null && lastTorrentKey == entryKey
-                    val wasLaunched = launchedTorrentKeys.contains(entryKey)
-                    val qualityBadge = normalizeTorrentQualityBadge(torrent)
-                    val sizeLabel = formatTorrentSizeDisplay(torrent)
-                    val trackerDate = buildList {
-                        torrent.tracker?.takeIf { it.isNotBlank() }?.let { add(it) }
-                        torrent.publishedAt?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    }.joinToString(" · ")
 
-                    Surface(
-                        onClick = { onPlayTorrent(torrent) },
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainer
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (metaParts.isNotBlank()) {
+                        Text(
+                            text = metaParts,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                        Text(
+                            text = "Сиды: ${torrent.seeders}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (torrent.seeders > 5) semanticColors.success else semanticColors.warning
+                        )
+                        if (wasLaunched && !isLastLaunched) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = torrent.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                Icon(
+                                    imageVector = Icons.Outlined.Visibility,
+                                    contentDescription = null,
+                                    tint = semanticColors.success,
+                                    modifier = Modifier.size(15.dp)
                                 )
-
-                                if (trackerDate.isNotBlank()) {
-                                    Text(
-                                        text = trackerDate,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    itemVerticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (!qualityBadge.isNullOrBlank()) {
-                                        Surface(
-                                            shape = MaterialTheme.shapes.extraSmall,
-                                            color = MaterialTheme.colorScheme.primaryContainer
-                                        ) {
-                                            Text(
-                                                text = qualityBadge,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "Сиды: ${torrent.seeders}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (torrent.seeders > 5) semanticColors.success else semanticColors.warning
-                                    )
-                                    if (sizeLabel.isNotBlank()) {
-                                        Text(
-                                            text = sizeLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = "Просмотрено",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = semanticColors.success
+                                )
                             }
+                        }
+                    }
+                }
 
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (wasLaunched && !isLastLaunched) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Visibility,
-                                            contentDescription = "Просмотрено",
-                                            tint = semanticColors.success,
-                                            modifier = Modifier
-                                                .padding(end = 6.dp)
-                                                .size(18.dp)
-                                        )
-                                    }
-                                    if (isLastLaunched) {
-                                        FilledTonalButton(
-                                            onClick = { onPlayTorrent(torrent) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.height(32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(Modifier.width(3.dp))
-                                            Text("Продолжить", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    } else {
-                                        IconButton(onClick = { onPlayTorrent(torrent) }) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = "Смотреть через TorrServer",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                    IconButton(onClick = { onDownloadTorrent(torrent) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Download,
-                                            contentDescription = "Скачать торрент",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(onClick = onDownload) {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = "Скачать торрент",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (isLastLaunched) {
+                        Button(
+                            onClick = onPlay,
+                            shape = shapeTokens.control,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Продолжить", style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = onPlay,
+                            shape = shapeTokens.control,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Смотреть", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -546,10 +659,10 @@ private fun formatTorrentSizeDisplay(entry: TorrentEntry): String {
     if (entry.sizeBytes > 0L) {
         val gb = entry.sizeBytes / (1024.0 * 1024.0 * 1024.0)
         return if (gb >= 1.0) {
-            String.format(Locale.forLanguageTag("ru-RU"), "%.2f GB", gb)
+            String.format(Locale.forLanguageTag("ru-RU"), "%.2f ГБ", gb)
         } else {
             val mb = entry.sizeBytes / (1024.0 * 1024.0)
-            String.format(Locale.forLanguageTag("ru-RU"), "%.0f MB", mb)
+            String.format(Locale.forLanguageTag("ru-RU"), "%.0f МБ", mb)
         }
     }
     return entry.sizeText.trim()

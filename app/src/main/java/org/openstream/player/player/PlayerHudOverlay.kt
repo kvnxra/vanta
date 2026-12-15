@@ -33,27 +33,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Audiotrack
-import androidx.compose.material.icons.rounded.BrightnessMedium
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.HighQuality
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.ScreenRotation
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Audiotrack
+import androidx.compose.material.icons.outlined.BrightnessMedium
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.HighQuality
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -63,12 +65,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,7 +88,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -92,6 +98,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import org.openstream.player.core.designsystem.CinematicMotion
+import org.openstream.player.core.designsystem.LocalOpenStreamColors
+import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
+import org.openstream.player.core.designsystem.LocalReducedMotion
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -253,6 +263,10 @@ fun PlayerHudOverlay(
 ) {
     if (state.isInPip) return
 
+    val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    val reducedMotion = LocalReducedMotion.current
+
     var activeModal by remember { mutableStateOf(PlayerOverlayModal.NONE) }
     var containerSize by remember { mutableStateOf(IntSize(1920, 1080)) }
     var gestureMode by remember { mutableStateOf(GestureMode.NONE) }
@@ -342,11 +356,11 @@ fun PlayerHudOverlay(
                 )
             }
     ) {
-        // Buffering spinner only (center play/pause stays hidden while buffering)
+        // Buffering spinner only
         if (state.isBuffering && state.errorMessage == null) {
             CircularProgressIndicator(
                 modifier = Modifier.align(Alignment.Center),
-                color = Color(0xFF8B9FFF)
+                color = MaterialTheme.colorScheme.primary
             )
         }
 
@@ -357,15 +371,14 @@ fun PlayerHudOverlay(
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(top = 12.dp, end = 16.dp),
-                shape = RoundedCornerShape(10.dp),
-                color = Color(0x990D0D11)
+                shape = shapeTokens.badge,
+                color = semanticColors.playerOverlaySurface
             ) {
                 Text(
                     text = currentClock,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
@@ -390,27 +403,27 @@ fun PlayerHudOverlay(
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 64.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = Color(0xCC0D0D11)
+                shape = shapeTokens.chip,
+                color = semanticColors.playerOverlaySurface
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
                         imageVector = when (gestureMode) {
-                            GestureMode.BRIGHTNESS -> Icons.Rounded.BrightnessMedium
-                            GestureMode.VOLUME -> Icons.AutoMirrored.Rounded.VolumeUp
-                            else -> Icons.Rounded.PlayArrow
+                            GestureMode.BRIGHTNESS -> Icons.Outlined.BrightnessMedium
+                            GestureMode.VOLUME -> Icons.AutoMirrored.Outlined.VolumeUp
+                            else -> Icons.Outlined.PlayArrow
                         },
                         contentDescription = null,
-                        tint = Color(0xFF8B9FFF)
+                        tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
                         text = gesturePillText,
                         style = MaterialTheme.typography.titleSmall,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -423,14 +436,14 @@ fun PlayerHudOverlay(
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(top = 64.dp, end = 16.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xCC16161E)
+                shape = shapeTokens.chip,
+                color = semanticColors.playerOverlaySurface
             ) {
                 Text(
                     text = notice,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF8B9FFF)
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
@@ -440,30 +453,41 @@ fun PlayerHudOverlay(
             Surface(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .widthIn(max = 420.dp)
                     .padding(24.dp),
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0xEE16161E)
+                shape = shapeTokens.card,
+                color = MaterialTheme.colorScheme.surface
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
                         text = "Ошибка воспроизведения",
                         style = MaterialTheme.typography.titleMedium,
-                        color = Color.White
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xCCFFFFFF)
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(onClick = onOpenExternal) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = onOpenExternal,
+                            shape = shapeTokens.control,
+                            modifier = Modifier.heightIn(min = 44.dp)
+                        ) {
                             Text("Внешний плеер")
                         }
-                        TextButton(onClick = onBack) {
+                        Button(
+                            onClick = onBack,
+                            shape = shapeTokens.control,
+                            modifier = Modifier.heightIn(min = 44.dp)
+                        ) {
                             Text("Закрыть")
                         }
                     }
@@ -471,11 +495,11 @@ fun PlayerHudOverlay(
             }
         }
 
-        // Main HUD
+        // Minimal Main HUD
         AnimatedVisibility(
             visible = state.isHudVisible,
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = fadeIn(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion)),
+            exit = fadeOut(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion))
         ) {
             if (state.isLocked) {
                 Box(
@@ -484,20 +508,15 @@ fun PlayerHudOverlay(
                         .statusBarsPadding()
                         .padding(16.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier.align(Alignment.TopStart),
-                        shape = CircleShape,
-                        color = Color(0xAA0D0D11)
-                    ) {
-                        IconButton(
-                            onClick = {
-                                onUserInteraction()
-                                onToggleLock()
-                            }
-                        ) {
-                            Icon(Icons.Rounded.Lock, contentDescription = "Разблокировать", tint = Color.White)
-                        }
-                    }
+                    PlayerHudIconButton(
+                        icon = Icons.Outlined.Lock,
+                        contentDescription = "Разблокировать",
+                        onClick = {
+                            onUserInteraction()
+                            onToggleLock()
+                        },
+                        modifier = Modifier.align(Alignment.TopStart)
+                    )
                 }
             } else {
                 Column(
@@ -505,61 +524,59 @@ fun PlayerHudOverlay(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0f to Color(0xCC000000),
-                                0.24f to Color.Transparent,
-                                0.62f to Color.Transparent,
-                                1f to Color(0xDD000000)
+                                0f to Color(0xBD111219),
+                                0.25f to Color.Transparent,
+                                0.65f to Color.Transparent,
+                                1f to Color(0xD6111219)
                             )
                         )
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Top Bar: Back, Lock, Orientation, Clock on the right
+                    // Top Bar: Back, Title/Episode info or Spacer, Lock, Orientation, Clock
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CircularHudIconButton(
-                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        PlayerHudIconButton(
+                            icon = Icons.AutoMirrored.Outlined.ArrowBack,
                             contentDescription = "Назад",
                             onClick = onBack
                         )
                         Spacer(modifier = Modifier.weight(1f))
-                        CircularHudIconButton(
-                            icon = Icons.Rounded.LockOpen,
+                        PlayerHudIconButton(
+                            icon = Icons.Outlined.LockOpen,
                             contentDescription = "Блокировать касания",
                             onClick = {
                                 onUserInteraction()
                                 onToggleLock()
                             }
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        CircularHudIconButton(
-                            icon = Icons.Rounded.ScreenRotation,
+                        PlayerHudIconButton(
+                            icon = Icons.Outlined.ScreenRotation,
                             contentDescription = "Повернуть экран",
                             onClick = {
                                 onUserInteraction()
                                 onToggleOrientation()
                             }
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0x990D0D11)
+                            shape = shapeTokens.badge,
+                            color = semanticColors.playerOverlaySurface
                         ) {
                             Text(
                                 text = currentClock,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
 
-                    // Center Play/Pause only when NOT buffering
+                    // Center controls: -10s, Play/Pause, +10s
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -567,34 +584,61 @@ fun PlayerHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         if (!state.isBuffering && state.errorMessage == null) {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF8B9FFF).copy(alpha = 0.92f))
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = {
-                                            onUserInteraction()
-                                            onPlayPause()
-                                        }
-                                    ),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(28.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (state.isPlaying) "Пауза" else "Воспроизвести",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(36.dp)
+                                PlayerHudIconButton(
+                                    icon = Icons.Outlined.Replay10,
+                                    contentDescription = "Назад на 10 секунд",
+                                    buttonSize = 48.dp,
+                                    iconSize = 26.dp,
+                                    onClick = {
+                                        onUserInteraction()
+                                        onSeekBy(-10_000L)
+                                    }
+                                )
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = ripple(),
+                                            role = Role.Button,
+                                            onClick = {
+                                                onUserInteraction()
+                                                onPlayPause()
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                        contentDescription = if (state.isPlaying) "Пауза" else "Воспроизвести",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+
+                                PlayerHudIconButton(
+                                    icon = Icons.Outlined.Forward10,
+                                    contentDescription = "Вперёд на 10 секунд",
+                                    buttonSize = 48.dp,
+                                    iconSize = 26.dp,
+                                    onClick = {
+                                        onUserInteraction()
+                                        onSeekBy(10_000L)
+                                    }
                                 )
                             }
                         }
                     }
 
-                    // Bottom section: Left info block above seekbar + seekbar + row of circular buttons
+                    // Bottom section: Title & meta + timeline + controls
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        // Left block above seekbar: Title (Year), Metadata line, TorrServer buffer line
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -617,7 +661,7 @@ fun PlayerHudOverlay(
                                 text = titleWithYear,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -627,7 +671,7 @@ fun PlayerHudOverlay(
                                 Text(
                                     text = metaSummary,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = Color(0xD9FFFFFF),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -637,7 +681,7 @@ fun PlayerHudOverlay(
                                 Text(
                                     text = torrLine,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF8B9FFF),
+                                    color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -646,7 +690,7 @@ fun PlayerHudOverlay(
 
                         Spacer(modifier = Modifier.height(4.dp))
 
-                        // Seekbar + timestamps
+                        // Timeline
                         val durationFloat = state.durationMs.coerceAtLeast(1L).toFloat()
                         val displayPos = scrubbingPosition?.toLong() ?: state.positionMs
 
@@ -657,7 +701,7 @@ fun PlayerHudOverlay(
                             Text(
                                 text = formatDuration(displayPos),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Slider(
                                 value = (scrubbingPosition ?: state.positionMs.toFloat()).coerceIn(0f, durationFloat),
@@ -675,19 +719,19 @@ fun PlayerHudOverlay(
                                     .weight(1f)
                                     .padding(horizontal = 10.dp),
                                 colors = SliderDefaults.colors(
-                                    thumbColor = Color(0xFF8B9FFF),
-                                    activeTrackColor = Color(0xFF8B9FFF),
-                                    inactiveTrackColor = Color(0x44FFFFFF)
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
                                 )
                             )
                             Text(
                                 text = formatDuration(state.durationMs),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xCCFFFFFF)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
-                        // Circular controls row below seekbar
+                        // Compact bottom control bar
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -696,21 +740,12 @@ fun PlayerHudOverlay(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                CircularHudIconButton(
-                                    icon = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (state.isPlaying) "Пауза" else "Пуск",
-                                    accent = true,
-                                    onClick = {
-                                        onUserInteraction()
-                                        onPlayPause()
-                                    }
-                                )
                                 if (state.episodes.size > 1) {
-                                    CircularHudIconButton(
-                                        icon = Icons.Rounded.SkipPrevious,
+                                    PlayerHudIconButton(
+                                        icon = Icons.Outlined.SkipPrevious,
                                         contentDescription = "Предыдущая серия",
                                         enabled = state.currentEpisodeIndex > 0,
                                         onClick = {
@@ -720,8 +755,8 @@ fun PlayerHudOverlay(
                                             }
                                         }
                                     )
-                                    CircularHudIconButton(
-                                        icon = Icons.Rounded.SkipNext,
+                                    PlayerHudIconButton(
+                                        icon = Icons.Outlined.SkipNext,
                                         contentDescription = "Следующая серия",
                                         enabled = state.currentEpisodeIndex < state.episodes.lastIndex,
                                         onClick = {
@@ -731,8 +766,8 @@ fun PlayerHudOverlay(
                                             }
                                         }
                                     )
-                                    CircularHudIconButton(
-                                        icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                    PlayerHudIconButton(
+                                        icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
                                         contentDescription = "Список серий",
                                         onClick = {
                                             onUserInteraction()
@@ -740,43 +775,43 @@ fun PlayerHudOverlay(
                                         }
                                     )
                                 }
-                                CircularHudIconButton(
-                                    icon = Icons.Rounded.Settings,
-                                    contentDescription = "Настройки плеера",
-                                    onClick = {
-                                        onUserInteraction()
-                                        activeModal = PlayerOverlayModal.SETTINGS
-                                    }
-                                )
-                                CircularHudIconButton(
-                                    icon = Icons.Rounded.Info,
+                                PlayerHudIconButton(
+                                    icon = Icons.Outlined.Info,
                                     contentDescription = "Информация о потоке",
                                     onClick = {
                                         onUserInteraction()
                                         activeModal = PlayerOverlayModal.STREAM_INFO
                                     }
                                 )
+                                PlayerHudIconButton(
+                                    icon = Icons.Outlined.Settings,
+                                    contentDescription = "Настройки плеера",
+                                    onClick = {
+                                        onUserInteraction()
+                                        activeModal = PlayerOverlayModal.SETTINGS
+                                    }
+                                )
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CircularHudIconButton(
-                                    icon = Icons.Rounded.Audiotrack,
+                                PlayerHudIconButton(
+                                    icon = Icons.Outlined.Audiotrack,
                                     contentDescription = "Аудиодорожки",
                                     onClick = {
                                         onUserInteraction()
                                         activeModal = PlayerOverlayModal.AUDIO
                                     }
                                 )
-                                CircularHudIconButton(
-                                    icon = Icons.Rounded.Subtitles,
+                                PlayerHudIconButton(
+                                    icon = Icons.Outlined.Subtitles,
                                     contentDescription = "Субтитры",
                                     onClick = {
                                         onUserInteraction()
                                         activeModal = PlayerOverlayModal.SUBTITLES
                                     }
                                 )
-                                CircularHudIconButton(
-                                    icon = Icons.Rounded.HighQuality,
+                                PlayerHudIconButton(
+                                    icon = Icons.Outlined.HighQuality,
                                     contentDescription = "Качество",
                                     onClick = {
                                         onUserInteraction()
@@ -820,7 +855,7 @@ fun PlayerHudOverlay(
             )
         }
 
-        // Dialog: "Вид субтитров" with live "Пример субтитров" below the dialog card
+        // Dialog: "Вид субтитров"
         if (activeModal == PlayerOverlayModal.SUBTITLE_APPEARANCE) {
             SubtitleAppearanceDialog(
                 scalePercent = state.subtitleScalePercent,
@@ -849,17 +884,18 @@ fun PlayerHudOverlay(
         ) {
             ModalBottomSheet(
                 onDismissRequest = { activeModal = PlayerOverlayModal.NONE },
-                containerColor = Color(0xFF0D0D11)
+                shape = shapeTokens.sheetTop,
+                containerColor = MaterialTheme.colorScheme.surface
             ) {
                 when (activeModal) {
                     PlayerOverlayModal.QUALITY -> {
                         SheetHeader("Качество видео")
                         if (state.qualities.isEmpty()) {
                             Text(
-                                "Автоматический поток (HLS/DASH)",
-                                modifier = Modifier.padding(16.dp),
+                                text = "Автоматический поток (HLS/DASH)",
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
                             LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
@@ -881,10 +917,10 @@ fun PlayerHudOverlay(
                         SheetHeader("Аудиодорожки")
                         if (state.audioTracks.isEmpty()) {
                             Text(
-                                "Встроенная дорожка по умолчанию",
-                                modifier = Modifier.padding(16.dp),
+                                text = "Встроенная дорожка по умолчанию",
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
                             LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
@@ -957,37 +993,37 @@ fun PlayerHudOverlay(
 }
 
 @Composable
-private fun CircularHudIconButton(
+private fun PlayerHudIconButton(
     icon: ImageVector,
     contentDescription: String,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    accent: Boolean = false,
+    buttonSize: androidx.compose.ui.unit.Dp = 44.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 22.dp,
     onClick: () -> Unit
 ) {
-    val bgColor = when {
-        accent -> Color(0xFF8B9FFF).copy(alpha = 0.9f)
-        else -> Color(0xCC16161E)
+    val semanticColors = LocalOpenStreamColors.current
+    val tint = if (enabled) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
     }
-    val tint = when {
-        !enabled -> Color(0x44FFFFFF)
-        accent -> Color.Black
-        else -> Color.White
-    }
+
     Surface(
+        modifier = modifier,
         shape = CircleShape,
-        color = bgColor,
-        border = if (!accent) BorderStroke(1.dp, Color(0x33FFFFFF)) else null
+        color = semanticColors.playerOverlaySurface
     ) {
         IconButton(
             onClick = onClick,
             enabled = enabled,
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(buttonSize)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = tint,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(iconSize)
             )
         }
     }
@@ -1015,6 +1051,7 @@ private fun PlayerSettingsDialog(
     onEnterPip: () -> Unit,
     onOpenExternal: () -> Unit
 ) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1024,14 +1061,14 @@ private fun PlayerSettingsDialog(
                 .widthIn(min = 320.dp, max = 540.dp)
                 .heightIn(max = 560.dp)
                 .padding(16.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF0D0D11),
-            border = BorderStroke(1.dp, Color(0xFF1E1E2A))
+            shape = shapeTokens.card,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -1043,14 +1080,13 @@ private fun PlayerSettingsDialog(
                         text = "Настройки плеера",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     TextButton(onClick = onDismiss) {
-                        Text("Готово", color = Color(0xFF8B9FFF))
+                        Text("Готово")
                     }
                 }
 
-                // Quick track selectors
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1062,9 +1098,8 @@ private fun PlayerSettingsDialog(
                     ModalChoiceChip("Внешний плеер", false, onOpenExternal)
                 }
 
-                HorizontalDivider(color = Color(0xFF1F1F29))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                // 1. Скорость (0.5×..2×)
                 SettingSectionTitle("Скорость")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1080,7 +1115,6 @@ private fun PlayerSettingsDialog(
                     }
                 }
 
-                // 2. Масштаб картинки (По умолчанию / Обрезать / Растянуть / зум)
                 SettingSectionTitle("Масштаб картинки")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1102,25 +1136,20 @@ private fun PlayerSettingsDialog(
                     Text(
                         text = "Зум: ${(state.zoomScale * 100).roundToInt()}%",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xCCFFFFFF),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.width(84.dp)
                     )
                     Slider(
                         value = state.zoomScale.coerceIn(1.0f, 1.8f),
                         onValueChange = { onZoomChange(it) },
                         valueRange = 1.0f..1.8f,
-                        modifier = Modifier.weight(1f),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFF8B9FFF),
-                            activeTrackColor = Color(0xFF8B9FFF)
-                        )
+                        modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = { onZoomChange(1.0f) }) {
-                        Text("100%", color = Color(0xFF8B9FFF))
+                        Text("100%")
                     }
                 }
 
-                // 3. Декодер (Аппаратный / FFmpeg)
                 SettingSectionTitle("Декодер")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Аппаратный", "FFmpeg").forEach { dec ->
@@ -1132,23 +1161,17 @@ private fun PlayerSettingsDialog(
                     }
                 }
 
-                // 4. Громкость (100%–200% via LoudnessEnhancer)
                 SettingSectionTitle("Громкость (усиление ${state.volumeBoostPercent}%)")
                 Slider(
                     value = state.volumeBoostPercent.toFloat().coerceIn(100f, 200f),
                     onValueChange = { onBoostChange(it.roundToInt()) },
-                    valueRange = 100f..200f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFF8B9FFF),
-                        activeTrackColor = Color(0xFF8B9FFF)
-                    )
+                    valueRange = 100f..200f
                 )
 
-                // 5. Вид субтитров
                 Surface(
                     onClick = onOpenSubtitleAppearance,
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF16161E)
+                    shape = shapeTokens.control,
+                    color = MaterialTheme.colorScheme.surfaceContainer
                 ) {
                     Row(
                         modifier = Modifier
@@ -1158,18 +1181,21 @@ private fun PlayerSettingsDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Вид субтитров", style = MaterialTheme.typography.bodyLarge, color = Color.White)
+                            Text("Вид субтитров", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                             Text(
                                 "${state.subtitleScalePercent}% · ${state.subtitleColor} · ${state.subtitleBgMode}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0x99FFFFFF)
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color(0xFF8B9FFF))
+                        Icon(
+                            Icons.Outlined.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
 
-                // 6. Декодер Dolby-звука (FFmpeg / Системный)
                 SettingSectionTitle("Декодер Dolby-звука")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("FFmpeg", "Системный").forEach { mode ->
@@ -1181,23 +1207,20 @@ private fun PlayerSettingsDialog(
                     }
                 }
 
-                // 7. Выравнивание громкости (Вкл / Выкл)
                 ToggleSettingRow(
                     title = "Выравнивание громкости",
-                    subtitle = if (state.volumeNormalizationEnabled) "Вкл" else "Выкл",
+                    subtitle = if (state.volumeNormalizationEnabled) "Включено" else "Выключено",
                     checked = state.volumeNormalizationEnabled,
                     onCheckedChange = onVolumeNormalizationChange
                 )
 
-                // 8. Жесты (Вкл / Выкл)
                 ToggleSettingRow(
                     title = "Жесты",
-                    subtitle = if (state.gesturesEnabled) "Вкл" else "Выкл",
+                    subtitle = if (state.gesturesEnabled) "Включены" else "Выключены",
                     checked = state.gesturesEnabled,
                     onCheckedChange = onGesturesEnabledChange
                 )
 
-                // 9. Автоскрытие панели (3 сек / 5 сек / 10 сек)
                 SettingSectionTitle("Автоскрытие панели")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AUTO_HIDE_OPTIONS.forEach { sec ->
@@ -1209,10 +1232,9 @@ private fun PlayerSettingsDialog(
                     }
                 }
 
-                // 10. Всегда показывать часы (Вкл / Отключено)
                 ToggleSettingRow(
                     title = "Всегда показывать часы",
-                    subtitle = if (state.alwaysShowClock) "Вкл" else "Отключено",
+                    subtitle = if (state.alwaysShowClock) "Включено" else "Отключено",
                     checked = state.alwaysShowClock,
                     onCheckedChange = onAlwaysShowClockChange
                 )
@@ -1229,6 +1251,7 @@ private fun SubtitleAppearanceDialog(
     onChange: (Int, String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1241,9 +1264,9 @@ private fun SubtitleAppearanceDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0xFF0D0D11),
-                border = BorderStroke(1.dp, Color(0xFF1E1E2A))
+                shape = shapeTokens.card,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(
                     modifier = Modifier
@@ -1260,14 +1283,13 @@ private fun SubtitleAppearanceDialog(
                             text = "Вид субтитров",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         TextButton(onClick = onDismiss) {
-                            Text("Закрыть", color = Color(0xFF8B9FFF))
+                            Text("Закрыть")
                         }
                     }
 
-                    // Stepper: Размер (75%..200%)
                     StepperSettingRow(
                         label = "Размер",
                         valueLabel = "$scalePercent%",
@@ -1283,7 +1305,6 @@ private fun SubtitleAppearanceDialog(
                         }
                     )
 
-                    // Stepper: Цвет (Белый / Жёлтый / Голубой)
                     StepperSettingRow(
                         label = "Цвет",
                         valueLabel = colorLabel,
@@ -1299,7 +1320,6 @@ private fun SubtitleAppearanceDialog(
                         }
                     )
 
-                    // Stepper: Фон (Без фона / Полупрозрачный / Чёрный)
                     StepperSettingRow(
                         label = "Фон",
                         valueLabel = bgMode,
@@ -1317,7 +1337,6 @@ private fun SubtitleAppearanceDialog(
                 }
             }
 
-            // Live subtitle preview directly beneath dialog card
             val previewTextColor = when (colorLabel) {
                 "Жёлтый" -> Color(0xFFFFE066)
                 "Голубой" -> Color(0xFF5CE1E6)
@@ -1352,36 +1371,45 @@ private fun StepperSettingRow(
     onPrev: () -> Unit,
     onNext: () -> Unit
 ) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF16161E)
+        shape = shapeTokens.control,
+        color = MaterialTheme.colorScheme.surfaceContainer
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyLarge,
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onPrev, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "Назад", tint = Color(0xFF8B9FFF))
+                IconButton(onClick = onPrev) {
+                    Icon(
+                        Icons.Outlined.ChevronLeft,
+                        contentDescription = "Назад",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
                 Text(
                     text = valueLabel,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.widthIn(min = 96.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    textAlign = TextAlign.Center
                 )
-                IconButton(onClick = onNext, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Вперёд", tint = Color(0xFF8B9FFF))
+                IconButton(onClick = onNext) {
+                    Icon(
+                        Icons.Outlined.ChevronRight,
+                        contentDescription = "Вперёд",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
@@ -1393,6 +1421,7 @@ private fun StreamInfoDialog(
     state: PlayerUiState,
     onDismiss: () -> Unit
 ) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1402,14 +1431,14 @@ private fun StreamInfoDialog(
                 .widthIn(min = 320.dp, max = 500.dp)
                 .heightIn(max = 520.dp)
                 .padding(16.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF0D0D11),
-            border = BorderStroke(1.dp, Color(0xFF1E1E2A))
+            shape = shapeTokens.card,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -1421,10 +1450,10 @@ private fun StreamInfoDialog(
                         text = "Информация о потоке",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     TextButton(onClick = onDismiss) {
-                        Text("Закрыть", color = Color(0xFF8B9FFF))
+                        Text("Закрыть")
                     }
                 }
 
@@ -1432,7 +1461,7 @@ private fun StreamInfoDialog(
                 InfoKeyValueRow("Плеер", "ExoPlayer")
                 InfoKeyValueRow("Формат", state.streamContainerFormat)
 
-                HorizontalDivider(color = Color(0xFF1F1F29))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 InfoSectionHeader("Видео")
                 InfoKeyValueRow("Кодек", state.videoCodec)
@@ -1440,7 +1469,7 @@ private fun StreamInfoDialog(
                 InfoKeyValueRow("Диапазон", state.videoDynamicRange)
                 InfoKeyValueRow("Декодер", state.videoDecoderName.ifBlank { state.decoderLabel })
 
-                HorizontalDivider(color = Color(0xFF1F1F29))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 InfoSectionHeader("Звук")
                 InfoKeyValueRow("Каналы", state.audioChannelsLabel)
@@ -1456,7 +1485,7 @@ private fun InfoSectionHeader(title: String) {
         text = title,
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
-        color = Color(0xFF8B9FFF)
+        color = MaterialTheme.colorScheme.primary
     )
 }
 
@@ -1467,12 +1496,16 @@ private fun InfoKeyValueRow(key: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = key, style = MaterialTheme.typography.bodyMedium, color = Color(0xAAFFFFFF))
+        Text(
+            text = key,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
-            color = Color.White
+            color = MaterialTheme.colorScheme.onSurface
         )
     }
 }
@@ -1483,7 +1516,7 @@ private fun SettingSectionTitle(title: String) {
         text = title,
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
-        color = Color(0xFF8B9FFF)
+        color = MaterialTheme.colorScheme.primary
     )
 }
 
@@ -1493,25 +1526,27 @@ private fun ModalChoiceChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     FilterChip(
         selected = selected,
         onClick = onClick,
+        shape = shapeTokens.chip,
         label = { Text(label) },
         leadingIcon = if (selected) {
-            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+            { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
         } else null,
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = Color(0xFF16161E),
-            selectedContainerColor = Color(0xFF8B9FFF).copy(alpha = 0.22f),
-            labelColor = Color.White,
-            selectedLabelColor = Color(0xFF8B9FFF),
-            selectedLeadingIconColor = Color(0xFF8B9FFF)
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            labelColor = MaterialTheme.colorScheme.onSurface,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
         ),
         border = FilterChipDefaults.filterChipBorder(
             enabled = true,
             selected = selected,
-            borderColor = Color(0xFF262635),
-            selectedBorderColor = Color(0xFF8B9FFF)
+            borderColor = MaterialTheme.colorScheme.outlineVariant,
+            selectedBorderColor = MaterialTheme.colorScheme.primary
         )
     )
 }
@@ -1523,10 +1558,11 @@ private fun ToggleSettingRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     Surface(
         onClick = { onCheckedChange(!checked) },
-        shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF16161E)
+        shape = shapeTokens.control,
+        color = MaterialTheme.colorScheme.surfaceContainer
     ) {
         Row(
             modifier = Modifier
@@ -1536,8 +1572,8 @@ private fun ToggleSettingRow(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, color = Color.White)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color(0x99FFFFFF))
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange)
         }
@@ -1548,10 +1584,10 @@ private fun ToggleSettingRow(
 private fun SheetHeader(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.titleMedium,
+        style = MaterialTheme.typography.titleLarge,
         fontWeight = FontWeight.SemiBold,
-        color = Color.White,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
     )
 }
 
@@ -1563,27 +1599,28 @@ private fun SheetSelectRow(
 ) {
     Surface(
         onClick = onClick,
-        color = if (selected) Color(0xFF8B9FFF).copy(alpha = 0.14f) else Color.Transparent
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (selected) Color(0xFF8B9FFF) else Color.White,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f)
             )
             if (selected) {
                 Icon(
-                    imageVector = Icons.Rounded.Check,
+                    imageVector = Icons.Outlined.Check,
                     contentDescription = "Активно",
-                    tint = Color(0xFF8B9FFF),
-                    modifier = Modifier.size(18.dp)
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

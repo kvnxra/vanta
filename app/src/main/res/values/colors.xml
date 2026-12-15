@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="amoled_black">#FF000000</color>
-    <color name="ic_launcher_background">#000000</color>
+    <color name="vanta_background">#FF111219</color>
+    <color name="amoled_black">#FF111219</color>
+    <color name="player_black">#FF000000</color>
+    <color name="ic_launcher_background">#111219</color>
 </resources>

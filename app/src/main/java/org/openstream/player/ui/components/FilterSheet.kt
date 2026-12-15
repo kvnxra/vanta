@@ -9,13 +9,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -33,8 +34,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.openstream.player.R
+import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
 import org.openstream.player.core.model.CatalogFilter
 import org.openstream.player.core.model.CatalogMetadata
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -44,49 +47,67 @@ fun FilterSheet(
     onApply: (CatalogFilter) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     var draft by remember(currentFilter) { mutableStateOf(currentFilter) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer
+        shape = shapeTokens.sheetTop,
+        containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 620.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
                 text = "Фильтры каталога",
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
             )
 
             // Sort
-            Text("Сортировка", style = MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Сортировка",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 listOf(
                     "popularity" to "Популярность",
                     "rating" to "Рейтинг",
                     "year" to "Год выхода"
                 ).forEach { (key, label) ->
-                    FilterChip(
+                    CinematicFilterChip(
                         selected = draft.sort == key,
                         onClick = { draft = draft.copy(sort = key) },
-                        label = { Text(label) }
+                        label = label
                     )
                 }
             }
 
             // Rating source
-            Text("Источник рейтинга", style = MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Источник рейтинга",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 listOf("imdb" to "IMDb", "tmdb" to "TMDB", "kp" to "Кинопоиск").forEach { (key, label) ->
-                    FilterChip(
+                    CinematicFilterChip(
                         selected = draft.ratingSource == key,
                         onClick = { draft = draft.copy(ratingSource = key) },
-                        label = { Text(label) }
+                        label = label
                     )
                 }
             }
@@ -95,11 +116,12 @@ fun FilterSheet(
             val minRatingVal = draft.ratingFrom ?: 0f
             Text(
                 text = if (minRatingVal > 0f) {
-                    "Минимальный рейтинг: ${String.format("%.1f", minRatingVal)}"
+                    "Минимальный рейтинг: ${String.format(Locale.US, "%.1f", minRatingVal)}"
                 } else {
                     "Минимальный рейтинг: любой"
                 },
-                style = MaterialTheme.typography.titleSmall
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
             )
             Slider(
                 value = minRatingVal,
@@ -111,8 +133,15 @@ fun FilterSheet(
             )
 
             // Year presets
-            Text("Годы выпуска", style = MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Годы выпуска",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 val yearPresets = listOf(
                     Triple("Все", null, null),
                     Triple("2024–2026", 2024, 2026),
@@ -123,17 +152,21 @@ fun FilterSheet(
                 )
                 yearPresets.forEach { (label, yFrom, yTo) ->
                     val selected = draft.yearFrom == yFrom && draft.yearTo == yTo
-                    FilterChip(
+                    CinematicFilterChip(
                         selected = selected,
                         onClick = { draft = draft.copy(yearFrom = yFrom, yearTo = yTo) },
-                        label = { Text(label) }
+                        label = label
                     )
                 }
             }
 
             // Countries
             if (metadata.countries.isNotEmpty()) {
-                Text("Страны", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Страны",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -142,7 +175,7 @@ fun FilterSheet(
                         val selected = draft.countries.contains(country.code)
                         val isUssr = country.code.equals("SU", ignoreCase = true) ||
                             country.name.contains("СССР", ignoreCase = true)
-                        FilterChip(
+                        CinematicFilterChip(
                             selected = selected,
                             onClick = {
                                 val next = if (selected) {
@@ -163,7 +196,7 @@ fun FilterSheet(
                             } else {
                                 null
                             },
-                            label = { Text(country.name) }
+                            label = country.name
                         )
                     }
                 }
@@ -171,14 +204,18 @@ fun FilterSheet(
 
             // Genres
             if (metadata.genres.isNotEmpty()) {
-                Text("Жанры", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Жанры",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     metadata.genres.forEach { genre ->
                         val selected = draft.genreIds.contains(genre.id)
-                        FilterChip(
+                        CinematicFilterChip(
                             selected = selected,
                             onClick = {
                                 val next = if (selected) {
@@ -188,7 +225,7 @@ fun FilterSheet(
                                 }
                                 draft = draft.copy(genreIds = next)
                             },
-                            label = { Text(genre.name) }
+                            label = genre.name
                         )
                     }
                 }
@@ -208,13 +245,19 @@ fun FilterSheet(
                         val reset = CatalogFilter(ageMin = currentFilter.ageMin)
                         onApply(reset)
                     },
-                    modifier = Modifier.weight(1f)
+                    shape = shapeTokens.control,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
                 ) {
                     Text("Сбросить")
                 }
                 Button(
                     onClick = { onApply(draft) },
-                    modifier = Modifier.weight(1f)
+                    shape = shapeTokens.control,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
                 ) {
                     Text("Применить")
                 }

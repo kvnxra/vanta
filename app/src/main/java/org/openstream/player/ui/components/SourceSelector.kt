@@ -9,26 +9,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,8 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import org.openstream.player.core.designsystem.AmoledBlack
 import org.openstream.player.core.designsystem.LocalOpenStreamColors
+import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
 import org.openstream.player.core.model.StreamVoiceGrouping
 import org.openstream.player.core.model.StreamVoiceOption
 
@@ -119,14 +119,14 @@ fun SourceSelector(
             modifier = Modifier.fillMaxWidth()
         ) {
             items(qualityChips, key = { it }) { q ->
-                FilterChip(
+                CinematicFilterChip(
                     selected = localQuality.equals(q, ignoreCase = true),
                     onClick = {
                         val next = if (q == "Все") "" else q
                         localQuality = q
                         onSelectQuality(next)
                     },
-                    label = { Text(q) }
+                    label = q
                 )
             }
         }
@@ -134,26 +134,26 @@ fun SourceSelector(
         if (providers.size > 2) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 providers.forEach { p ->
-                    FilterChip(
+                    CinematicFilterChip(
                         selected = selectedProvider == p,
                         onClick = { selectedProvider = p },
-                        label = { Text(p) }
+                        label = p
                     )
                 }
             }
         }
 
         if (filteredVoices.isEmpty()) {
-            Text(
-                text = "Онлайн-озвучки для выбранного фильтра не найдены.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            CinematicStatePanel(
+                icon = Icons.Outlined.Subtitles,
+                title = "Озвучки не найдены",
+                description = "Для выбранного сочетания качества и балансера нет доступных потоков."
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 filteredVoices.forEach { voice ->
                     val isLastPlayed = isMatchingVoice(voice, lastPlayedVoiceKey)
                     VoiceGroupCard(
@@ -169,7 +169,7 @@ fun SourceSelector(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SourcePickerSheet(
     headerTitle: String,
@@ -187,6 +187,7 @@ fun SourcePickerSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     val groupedVoices = remember(voices) { StreamVoiceGrouping.groupVoices(voices) }
     val qualityOptions = remember(groupedVoices) {
         val base = listOf("1080p", "720p", "480p", "360p")
@@ -207,11 +208,12 @@ fun SourcePickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = AmoledBlack,
+        shape = shapeTokens.sheetTop,
+        containerColor = MaterialTheme.colorScheme.surface,
         dragHandle = null
     ) {
         Scaffold(
-            containerColor = AmoledBlack,
+            containerColor = MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     title = {
@@ -236,11 +238,11 @@ fun SourcePickerSheet(
                     },
                     navigationIcon = {
                         IconButton(onClick = onDismiss) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Закрыть")
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Закрыть")
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = AmoledBlack
+                        containerColor = MaterialTheme.colorScheme.surface
                     )
                 )
             }
@@ -248,6 +250,7 @@ fun SourcePickerSheet(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .widthIn(max = 680.dp)
                     .padding(innerPadding)
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -257,18 +260,18 @@ fun SourcePickerSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     item(key = "all") {
-                        FilterChip(
+                        CinematicFilterChip(
                             selected = activeQuality.isBlank(),
                             onClick = { onSelectQuality("") },
-                            label = { Text("Все") }
+                            label = "Все"
                         )
                     }
                     items(qualityOptions, key = { it }) { q ->
                         val isSelected = activeQuality.equals(q, ignoreCase = true)
-                        FilterChip(
+                        CinematicFilterChip(
                             selected = isSelected,
                             onClick = { onSelectQuality(if (isSelected) "" else q) },
-                            label = { Text(q) }
+                            label = q
                         )
                     }
                 }
@@ -288,27 +291,18 @@ fun SourcePickerSheet(
                 }
 
                 if (filteredVoices.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Нет озвучек для выбранного качества ($activeQuality).",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedButton(onClick = { onSelectQuality("") }) {
-                            Text("Показать все качества")
-                        }
-                    }
+                    CinematicStatePanel(
+                        icon = Icons.Outlined.Subtitles,
+                        title = "Нет озвучек для качества $activeQuality",
+                        description = "Выберите другое разрешение или сбросьте фильтр качества.",
+                        actionLabel = "Показать все качества",
+                        onAction = { onSelectQuality("") }
+                    )
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(
                             items = filteredVoices,
@@ -339,6 +333,7 @@ private fun VoiceGroupCard(
     onDownload: () -> Unit
 ) {
     val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     val resolutionsText = remember(voice, selectedQuality) {
         val list = StreamVoiceGrouping.extractResolutions(voice)
         if (list.isEmpty()) ""
@@ -347,21 +342,21 @@ private fun VoiceGroupCard(
 
     Surface(
         onClick = onPlay,
-        shape = MaterialTheme.shapes.medium,
+        shape = shapeTokens.card,
         color = MaterialTheme.colorScheme.surfaceContainer
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -371,16 +366,17 @@ private fun VoiceGroupCard(
                         text = voice.label,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (voice.isLocked) {
                         Icon(
-                            imageVector = Icons.Rounded.Lock,
+                            imageVector = Icons.Outlined.Lock,
                             contentDescription = "Ограничен",
                             tint = semanticColors.warning,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
@@ -390,7 +386,7 @@ private fun VoiceGroupCard(
                 ) {
                     Text(
                         text = voice.provider,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
                     if (resolutionsText.isNotBlank()) {
@@ -407,29 +403,48 @@ private fun VoiceGroupCard(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (isLastPlayed) {
-                    FilledTonalButton(
-                        onClick = onPlay,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("Продолжить", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
                 IconButton(onClick = onDownload) {
                     Icon(
-                        imageVector = Icons.Rounded.Download,
+                        imageVector = Icons.Outlined.Download,
                         contentDescription = "Скачать офлайн",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                if (isLastPlayed) {
+                    Button(
+                        onClick = onPlay,
+                        shape = shapeTokens.control,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Продолжить", style = MaterialTheme.typography.labelLarge)
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = onPlay,
+                        shape = shapeTokens.control,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = "Смотреть",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -447,6 +462,7 @@ private fun StreamErrorBanner(
     onSwitchToTorrents: () -> Unit
 ) {
     val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
     val fallbackProviders = remember(voices, errorNotice) {
         val fromVoices = voices.map { it.provider }.distinct().filter {
             !it.equals(errorNotice.failedProvider, ignoreCase = true)
@@ -456,22 +472,20 @@ private fun StreamErrorBanner(
         }).distinct()
     }
 
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
-        shape = MaterialTheme.shapes.large
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = shapeTokens.card
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.WarningAmber,
+                    imageVector = Icons.Outlined.WarningAmber,
                     contentDescription = null,
                     tint = semanticColors.warning
                 )
@@ -484,28 +498,35 @@ private fun StreamErrorBanner(
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (errorNotice.canRetryWithFreshSession) {
                     OutlinedButton(
-                        onClick = { onRetryWithNewSessionId(errorNotice.failedPlaybackKey) }
+                        onClick = { onRetryWithNewSessionId(errorNotice.failedPlaybackKey) },
+                        shape = shapeTokens.control,
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" Обновить X-Device-Id")
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Обновить X-Device-Id")
                     }
                 }
                 fallbackProviders.forEach { provider ->
                     val hasInVoices = voices.any { it.provider.equals(provider, ignoreCase = true) }
                     Button(
-                        onClick = {
-                            if (hasInVoices) onSelectProvider(provider)
-                        }
+                        onClick = { if (hasInVoices) onSelectProvider(provider) },
+                        shape = shapeTokens.control,
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
                         Text(if (hasInVoices) "Перейти к $provider" else "Альтернатива: $provider")
                     }
                 }
                 if (hasTorrents) {
-                    OutlinedButton(onClick = onSwitchToTorrents) {
+                    OutlinedButton(
+                        onClick = onSwitchToTorrents,
+                        shape = shapeTokens.control,
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    ) {
                         Text("Открыть торренты")
                     }
                 }

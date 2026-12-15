@@ -6,35 +6,37 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 
-private val AmoledExpressiveColorScheme = darkColorScheme(
-    primary = ExpressiveIndigo,
-    onPrimary = OnExpressiveIndigo,
-    primaryContainer = ExpressiveIndigoContainer,
-    onPrimaryContainer = OnExpressiveIndigoContainer,
-    secondary = ExpressiveLavender,
-    onSecondary = OnExpressiveIndigo,
-    secondaryContainer = SurfaceElevated,
-    onSecondaryContainer = TextPrimary,
-    tertiary = ExpressiveGold,
-    onTertiary = OnExpressiveGold,
-    background = AmoledBlack,
-    onBackground = TextPrimary,
-    surface = SurfaceLow,
-    onSurface = TextPrimary,
-    surfaceVariant = SurfaceElevated,
-    onSurfaceVariant = TextSecondary,
-    surfaceContainerLowest = AmoledBlack,
-    surfaceContainerLow = SurfaceLow,
-    surfaceContainer = SurfaceElevated,
-    surfaceContainerHigh = SurfaceHighest,
-    surfaceContainerHighest = Color(0xFF282936),
-    outline = OutlineSubtle,
-    outlineVariant = Color(0xFF1E1F2A),
-    error = ErrorCoral,
-    onError = Color(0xFF3E0A0A)
+private val CinematicExpressiveColorScheme = darkColorScheme(
+    primary = PrimaryLavender,
+    onPrimary = OnPrimaryLavender,
+    primaryContainer = PrimaryLavenderContainer,
+    onPrimaryContainer = OnPrimaryLavenderContainer,
+    secondary = SecondaryBlue,
+    onSecondary = OnSecondaryBlue,
+    secondaryContainer = SecondaryBlueContainer,
+    onSecondaryContainer = OnSecondaryBlueContainer,
+    tertiary = TertiaryPeach,
+    onTertiary = OnTertiaryPeach,
+    tertiaryContainer = TertiaryPeachContainer,
+    onTertiaryContainer = OnTertiaryPeachContainer,
+    background = CinematicBackground,
+    onBackground = CinematicForeground,
+    surface = CinematicSurface,
+    onSurface = CinematicForeground,
+    surfaceVariant = CinematicSurfaceContainer,
+    onSurfaceVariant = CinematicMutedForeground,
+    surfaceContainerLowest = CinematicSurfaceLowest,
+    surfaceContainerLow = CinematicSurfaceLow,
+    surfaceContainer = CinematicSurfaceContainer,
+    surfaceContainerHigh = CinematicSurfaceHigh,
+    surfaceContainerHighest = CinematicSurfaceHighest,
+    outline = CinematicOutline,
+    outlineVariant = CinematicOutlineVariant,
+    error = SemanticError,
+    onError = OnSemanticError
 )
 
 @Composable
@@ -43,21 +45,34 @@ fun OpenStreamTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        CinematicMotion.isReducedMotionEnabled(context)
+    }
+
     val baseScheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         dynamicDarkColorScheme(context).copy(
-            background = AmoledBlack,
-            surface = SurfaceLow,
-            surfaceContainerLowest = AmoledBlack,
-            surfaceContainerLow = SurfaceLow,
-            surfaceContainer = SurfaceElevated
+            background = CinematicBackground,
+            onBackground = CinematicForeground,
+            surface = CinematicSurface,
+            onSurface = CinematicForeground,
+            onSurfaceVariant = CinematicMutedForeground,
+            surfaceContainerLowest = CinematicSurfaceLowest,
+            surfaceContainerLow = CinematicSurfaceLow,
+            surfaceContainer = CinematicSurfaceContainer,
+            surfaceContainerHigh = CinematicSurfaceHigh,
+            surfaceContainerHighest = CinematicSurfaceHighest,
+            outline = CinematicOutline,
+            outlineVariant = CinematicOutlineVariant
         )
     } else {
-        AmoledExpressiveColorScheme
+        CinematicExpressiveColorScheme
     }
 
     CompositionLocalProvider(
         LocalOpenStreamColors provides OpenStreamSemanticColors(),
-        LocalOpenStreamSpacing provides OpenStreamSpacing()
+        LocalOpenStreamSpacing provides OpenStreamSpacing(),
+        LocalOpenStreamShapeTokens provides OpenStreamShapeTokens(),
+        LocalReducedMotion provides reducedMotion
     ) {
         MaterialTheme(
             colorScheme = baseScheme,

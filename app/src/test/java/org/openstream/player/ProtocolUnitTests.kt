@@ -17,7 +17,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import com.google.gson.JsonParser
 import org.junit.Test
+import androidx.compose.ui.unit.dp
+import org.openstream.player.core.designsystem.WindowLayoutMetrics
+import org.openstream.player.core.designsystem.WindowWidthClass
 import org.openstream.player.core.model.DefaultSessionIdProvider
+import org.openstream.player.data.local.DownloadStatus
+import org.openstream.player.ui.screens.library.DownloadStatusFilter
+import org.openstream.player.ui.screens.library.LibraryMediaFilter
+import org.openstream.player.ui.screens.library.LibraryViewModel
 import org.openstream.player.core.model.DeviceIdStrategy
 import org.openstream.player.core.model.StreamFallbackException
 import org.openstream.player.core.model.StreamVoiceGrouping
@@ -431,5 +438,38 @@ class ProtocolUnitTests {
         assertEquals("MTV", deduped[1].label)
         assertTrue(deduped[1].isSelected)
         assertEquals("en", deduped[2].language)
+    }
+
+    @Test
+    fun windowLayoutMetrics_adaptsColumnsAndPaddingByWidth() {
+        val compact = WindowLayoutMetrics.fromWidth(390.dp)
+        assertEquals(WindowWidthClass.COMPACT, compact.widthClass)
+        assertEquals(2, compact.gridColumns)
+        assertTrue(compact.isCompact)
+
+        val medium = WindowLayoutMetrics.fromWidth(720.dp)
+        assertEquals(WindowWidthClass.MEDIUM, medium.widthClass)
+        assertEquals(3, medium.gridColumns)
+        assertTrue(medium.isMediumOrWider)
+
+        val expanded = WindowLayoutMetrics.fromWidth(1200.dp)
+        assertEquals(WindowWidthClass.EXPANDED, expanded.widthClass)
+        assertEquals(5, expanded.gridColumns)
+        assertTrue(expanded.isExpanded)
+    }
+
+    @Test
+    fun libraryFilters_filterMediaTypesAndDownloadStatuses() {
+        assertTrue(LibraryViewModel.matchesMediaFilter("movie", LibraryMediaFilter.MOVIE))
+        assertTrue(LibraryViewModel.matchesMediaFilter("cartoon", LibraryMediaFilter.MOVIE))
+        assertFalse(LibraryViewModel.matchesMediaFilter("tv", LibraryMediaFilter.MOVIE))
+        assertTrue(LibraryViewModel.matchesMediaFilter("tv", LibraryMediaFilter.SERIES))
+        assertTrue(LibraryViewModel.matchesMediaFilter("anime", LibraryMediaFilter.SERIES))
+
+        assertTrue(LibraryViewModel.matchesDownloadFilter(DownloadStatus.DOWNLOADING.name, DownloadStatusFilter.ACTIVE))
+        assertTrue(LibraryViewModel.matchesDownloadFilter(DownloadStatus.QUEUED.name, DownloadStatusFilter.ACTIVE))
+        assertFalse(LibraryViewModel.matchesDownloadFilter(DownloadStatus.COMPLETED.name, DownloadStatusFilter.ACTIVE))
+        assertTrue(LibraryViewModel.matchesDownloadFilter(DownloadStatus.COMPLETED.name, DownloadStatusFilter.COMPLETED))
+        assertTrue(LibraryViewModel.matchesDownloadFilter(DownloadStatus.FAILED.name, DownloadStatusFilter.FAILED))
     }
 }
