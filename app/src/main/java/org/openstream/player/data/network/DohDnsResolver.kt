@@ -39,7 +39,7 @@ class DohDnsResolver(context: Context? = null) : Dns {
     private val foreignDoh = ConcurrentHashMap<String, ForeignEntry>()
     private val pendingSystem = ConcurrentHashMap<String, Future<List<InetAddress>>>()
     private val systemFailedAt = ConcurrentHashMap<String, Long>()
-    private val refreshing = ConcurrentHashMap.KeySetView<String, Boolean>(ConcurrentHashMap(), true)
+    private val refreshing: MutableSet<String> = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var systemDownAt: Long = 0L

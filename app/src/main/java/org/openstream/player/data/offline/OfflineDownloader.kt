@@ -406,21 +406,21 @@ class OfflineDownloader(
         return parts
     }
 
-    private fun downloadSubtitles(
+    private suspend fun downloadSubtitles(
         subtitles: List<ExternalSubtitle>,
         headers: Map<String, String>,
         taskDir: File
     ): List<ExternalSubtitle> {
-        return subtitles.mapIndexedNotNull { idx, sub ->
+        val result = mutableListOf<ExternalSubtitle>()
+        for ((idx, sub) in subtitles.withIndex()) {
             val ext = sub.url.substringBefore('?').substringAfterLast('.', "vtt")
                 .takeIf { it.length in 2..4 } ?: "vtt"
             val target = File(taskDir, "sub_$idx.$ext")
             if (runCatching { downloadSingleFile(sub.url, headers, target, null) }.isSuccess && target.exists()) {
-                sub.copy(url = target.toURI().toString())
-            } else {
-                null
+                result.add(sub.copy(url = target.toURI().toString()))
             }
         }
+        return result
     }
 
     private fun fetchText(url: String, headers: Map<String, String>): String {

@@ -482,4 +482,6 @@ class CompatJsonMapper(
         return if (gb >= 1.0) String.format("%.2f ГБ", gb)
         else String.format("%.0f МБ", bytes / (1024.0 * 1024.0))
     }
+
+    private fun JsonArray?.orEmpty(): List<JsonElement> = this?.toList() ?: emptyList()
 }
