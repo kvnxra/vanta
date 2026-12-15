@@ -125,7 +125,11 @@ object PlayerTrackDeduplicator {
     fun deduplicateAudioTracks(tracks: List<PlayerTrackOption>): List<PlayerTrackOption> {
         val deduplicated = mutableListOf<PlayerTrackOption>()
         val indexByKey = HashMap<Pair<String, String>, Int>()
-        for (track in tracks) {
+        for (rawTrack in tracks) {
+            val track = rawTrack.copy(
+                label = rawTrack.label.trim(),
+                language = rawTrack.language.trim()
+            )
             val key = normalizeKey(track.label, track.language)
             val existingIdx = indexByKey[key]
             if (existingIdx == null) {
