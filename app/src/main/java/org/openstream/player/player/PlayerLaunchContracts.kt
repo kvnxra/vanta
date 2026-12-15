@@ -25,6 +25,7 @@ data class PlayerExternalSubEntry(
 data class PlayerLaunchRequest(
     val movieId: String,
     val title: String,
+    val year: Int? = null,
     val mediaType: String = "movie",
     val posterUrl: String? = null,
     val sourceType: String = DownloadSourceType.STREAM.name,

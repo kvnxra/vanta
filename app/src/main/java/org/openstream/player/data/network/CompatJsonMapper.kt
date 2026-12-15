@@ -17,9 +17,13 @@ import org.openstream.player.core.model.PersonDetails
 import org.openstream.player.core.model.SearchResultBundle
 import org.openstream.player.core.model.StreamEpisodeOption
 import org.openstream.player.core.model.StreamSeasonOption
+import org.openstream.player.core.model.StreamVoiceGrouping
 import org.openstream.player.core.model.StreamVoiceOption
 import org.openstream.player.core.model.TorrentEntry
 import org.openstream.player.core.model.VideoSourcesBundle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class CompatJsonMapper(
     private val mirrorSelector: MirrorSelector
@@ -180,139 +184,440 @@ class CompatJsonMapper(
             root.isJsonArray -> {
                 root.asJsonArray.forEach { el ->
                     val o = el.asObj() ?: return@forEach
-                    val s = o.intVal("season", "season_number") ?: return@forEach
-                    val e = o.intVal("episode", "episode_number") ?: return@forEach
+                    val s = o.intVal("season", "season_number", "seasonNumber") ?: return@forEach
+                    val e = o.intVal("episode", "episode_number", "episodeNumber") ?: return@forEach
                     val title = o.str("title", "name") ?: "Серия $e"
                     result.add(EpisodeNameInfo(s, e, title, o.str("overview", "description")))
                 }
             }
             root.isJsonObject -> {
                 val obj = root.asJsonObject
+                obj.get("seasons")?.asObj()?.let { seasonsObj ->
+                    parseEpisodeNamesMap(seasonsObj, result)
+                    if (result.isNotEmpty()) return result
+                }
                 val arr = extractArray(obj, "episodes", "items", "data")
                 if (arr != null) {
                     return parseEpisodeNames(arr)
                 }
-                for ((key, value) in obj.entrySet()) {
-                    val parts = key.split(':', '|', '-', 'x')
-                    if (parts.size == 2) {
-                        val s = parts[0].toIntOrNull()
-                        val e = parts[1].toIntOrNull()
-                        val t = if (value.isJsonPrimitive) value.asString else value.asObj()?.str("title", "name")
-                        if (s != null && e != null && !t.isNullOrBlank()) {
-                            result.add(EpisodeNameInfo(s, e, t))
-                        }
-                    } else if (value.isJsonObject) {
-                        val sNum = key.filter { it.isDigit() }.toIntOrNull() ?: continue
-                        value.asJsonObject.entrySet().forEach { (epKey, epVal) ->
-                            val eNum = epKey.filter { it.isDigit() }.toIntOrNull() ?: return@forEach
-                            val t = if (epVal.isJsonPrimitive) epVal.asString else epVal.asObj()?.str("title", "name")
-                            if (!t.isNullOrBlank()) {
-                                result.add(EpisodeNameInfo(sNum, eNum, t))
-                            }
-                        }
+                parseEpisodeNamesMap(obj, result)
+            }
+        }
+        return result
+    }
+
+    private fun parseEpisodeNamesMap(obj: JsonObject, out: MutableList<EpisodeNameInfo>) {
+        for ((key, value) in obj.entrySet()) {
+            val parts = key.split(':', '|', '-', 'x')
+            if (parts.size == 2) {
+                val s = parts[0].toIntOrNull()
+                val e = parts[1].toIntOrNull()
+                val t = if (value.isJsonPrimitive) value.asString else value.asObj()?.str("title", "name")
+                if (s != null && e != null && !t.isNullOrBlank()) {
+                    out.add(EpisodeNameInfo(s, e, t.trim()))
+                }
+            } else if (value.isJsonObject) {
+                val sNum = key.filter { it.isDigit() }.toIntOrNull() ?: continue
+                value.asJsonObject.entrySet().forEach { (epKey, epVal) ->
+                    val eNum = epKey.filter { it.isDigit() }.toIntOrNull() ?: return@forEach
+                    val t = if (epVal.isJsonPrimitive) epVal.asString else epVal.asObj()?.str("title", "name")
+                    if (!t.isNullOrBlank()) {
+                        out.add(EpisodeNameInfo(sNum, eNum, t.trim()))
                     }
+                }
+            }
+        }
+    }
+
+    fun parseMovieVideoSources(root: JsonElement): VideoSourcesBundle {
+        val outer = root.asObj() ?: return VideoSourcesBundle()
+        val obj = outer.getAsJsonObject("movie") ?: outer.getAsJsonObject("item") ?: outer
+        val kpId = obj.longVal("collaps_kp", "kp_id", "kinopoisk_id", "kpId")
+
+        val bundles = mutableListOf<VideoSourcesBundle>()
+        val catalogFields = listOf(
+            "stream_lists" to null,
+            "stream_lists_hdvb" to "HDVB",
+            "stream_lists_veoveo" to "VeoVeo",
+            "stream_lists_collaps" to "Collaps",
+            "stream_lists_alloha" to "Alloha",
+            "stream_catalog" to null
+        )
+        for ((field, defaultProvider) in catalogFields) {
+            obj.get(field)?.asObj()?.let { catObj ->
+                bundles.add(parsePlaylistCatalog(catObj, defaultProvider = defaultProvider, defaultLocked = false, fallbackKpId = kpId))
+            }
+        }
+        if (bundles.isEmpty()) {
+            bundles.add(parsePlaylistCatalog(obj, defaultProvider = null, defaultLocked = false, fallbackKpId = kpId))
+        }
+        return mergeParsedBundles(bundles, fallbackKpId = kpId)
+    }
+
+    fun parseVideoSources(root: JsonElement): VideoSourcesBundle {
+        val obj = root.asObj() ?: return VideoSourcesBundle()
+        val kpId = obj.longVal("collaps_kp", "kp_id", "kinopoisk_id", "kpId")
+        val nested = listOfNotNull(
+            obj.get("stream_lists")?.asObj()?.let { parsePlaylistCatalog(it, null, false, kpId) },
+            obj.get("stream_lists_hdvb")?.asObj()?.let { parsePlaylistCatalog(it, "HDVB", false, kpId) },
+            obj.get("stream_lists_veoveo")?.asObj()?.let { parsePlaylistCatalog(it, "VeoVeo", false, kpId) },
+            obj.get("stream_lists_collaps")?.asObj()?.let { parsePlaylistCatalog(it, "Collaps", false, kpId) },
+            obj.get("stream_lists_alloha")?.asObj()?.let {
+                val rootLocked = obj.boolVal("locked", "is_locked") == true
+                parsePlaylistCatalog(it, "Alloha", rootLocked, kpId)
+            },
+            obj.get("stream_catalog")?.asObj()?.let { parsePlaylistCatalog(it, null, false, kpId) }
+        )
+        if (nested.isNotEmpty()) {
+            return mergeParsedBundles(nested, fallbackKpId = kpId)
+        }
+        return parsePlaylistCatalog(obj, defaultProvider = null, defaultLocked = false, fallbackKpId = kpId)
+    }
+
+    fun parseEnabledSourceNames(root: JsonElement): Set<String> {
+        val obj = root.asObj() ?: return emptySet()
+        val arr = extractArray(obj, "sources") ?: return emptySet()
+        return arr.mapNotNull { el ->
+            if (el.isJsonPrimitive) {
+                StreamVoiceGrouping.canonicalBalancerName(el.asString)
+            } else {
+                null
+            }
+        }.toSet()
+    }
+
+    fun parseAllohaCatalog(root: JsonElement): VideoSourcesBundle {
+        val obj = root.asObj() ?: return VideoSourcesBundle()
+        val rootLocked = obj.boolVal("locked", "is_locked") == true
+        val nested = obj.get("stream_lists_alloha")?.asObj() ?: obj.get("data")?.asObj()
+        return if (nested != null) {
+            parsePlaylistCatalog(nested, defaultProvider = "Alloha", defaultLocked = rootLocked, fallbackKpId = null)
+        } else {
+            parsePlaylistCatalog(obj, defaultProvider = "Alloha", defaultLocked = rootLocked, fallbackKpId = null)
+        }
+    }
+
+    private fun parsePlaylistCatalog(
+        obj: JsonObject,
+        defaultProvider: String?,
+        defaultLocked: Boolean,
+        fallbackKpId: Long?
+    ): VideoSourcesBundle {
+        val kpId = obj.longVal("kp_id", "kinopoisk_id", "kpId", "contentId") ?: fallbackKpId
+        val voicesArr = extractArray(obj, "movieVoices", "movie_voices", "voices", "sources", "items", "translations")
+        val rawVoices = voicesArr.orEmpty().mapNotNull {
+            parseVoiceOption(it.asObj(), defaultProvider = defaultProvider, defaultLocked = defaultLocked, fallbackKpId = kpId)
+        }
+        val voices = StreamVoiceGrouping.groupVoices(rawVoices)
+        val seasonsArr = extractArray(obj, "seasons")
+        val seasons = seasonsArr.orEmpty().mapNotNull {
+            parseSeasonOption(it.asObj(), defaultProvider = defaultProvider, defaultLocked = defaultLocked, fallbackKpId = kpId)
+        }
+        val hasLocked = voices.any { it.isLocked } ||
+            seasons.any { s -> s.episodes.any { e -> e.voices.any { it.isLocked } } }
+        val isSeriesFlag = obj.boolVal("isSeries", "is_series") == true || seasons.isNotEmpty()
+        return VideoSourcesBundle(
+            voices = voices,
+            seasons = seasons,
+            isSeries = isSeriesFlag,
+            hasLockedAlloha = hasLocked,
+            kpId = kpId
+        )
+    }
+
+    private fun mergeParsedBundles(bundles: List<VideoSourcesBundle>, fallbackKpId: Long?): VideoSourcesBundle {
+        if (bundles.isEmpty()) return VideoSourcesBundle(kpId = fallbackKpId)
+        val mergedVoices = StreamVoiceGrouping.groupVoices(bundles.flatMap { it.voices })
+        val seasonMap = linkedMapOf<Int, MutableMap<Int, StreamEpisodeOption>>()
+        for (bundle in bundles) {
+            for (season in bundle.seasons) {
+                val epMap = seasonMap.getOrPut(season.season) { linkedMapOf() }
+                for (ep in season.episodes) {
+                    val existing = epMap[ep.episode]
+                    if (existing == null) {
+                        epMap[ep.episode] = ep.copy(voices = StreamVoiceGrouping.groupVoices(ep.voices))
+                    } else {
+                        epMap[ep.episode] = existing.copy(
+                            title = existing.title.ifBlank { ep.title },
+                            overview = existing.overview ?: ep.overview,
+                            voices = StreamVoiceGrouping.groupVoices(existing.voices + ep.voices)
+                        )
+                    }
+                }
+            }
+        }
+        val mergedSeasons = seasonMap.keys.sorted().map { sNum ->
+            StreamSeasonOption(
+                season = sNum,
+                title = "Сезон $sNum",
+                episodes = seasonMap[sNum].orEmpty().values.sortedBy { it.episode }
+            )
+        }
+        return VideoSourcesBundle(
+            voices = mergedVoices,
+            seasons = mergedSeasons,
+            isSeries = bundles.any { it.isSeries } || mergedSeasons.isNotEmpty(),
+            hasLockedAlloha = bundles.any { it.hasLockedAlloha },
+            kpId = bundles.firstNotNullOfOrNull { it.kpId } ?: fallbackKpId
+        )
+    }
+
+    private fun parseSeasonOption(
+        obj: JsonObject?,
+        defaultProvider: String? = null,
+        defaultLocked: Boolean = false,
+        fallbackKpId: Long? = null
+    ): StreamSeasonOption? {
+        obj ?: return null
+        val seasonNum = obj.intVal("seasonNumber", "season_number", "season", "number", "id") ?: return null
+        val title = obj.str("label", "title", "name") ?: "Сезон $seasonNum"
+        val epsArr = extractArray(obj, "episodes", "items") ?: return null
+        val episodes = epsArr.mapNotNull { epEl ->
+            val eo = epEl.asObj() ?: return@mapNotNull null
+            val epNum = eo.intVal("episodeNumber", "episode_number", "episode", "number", "id") ?: return@mapNotNull null
+            val rawTitle = eo.str("title", "name")
+            val rawLabel = eo.str("label")
+            val epTitle = rawTitle ?: rawLabel ?: "Серия $epNum"
+            val rawEpVoices = extractArray(eo, "voices", "sources", "translations").orEmpty()
+                .mapNotNull {
+                    parseVoiceOption(
+                        it.asObj(),
+                        defaultProvider = defaultProvider,
+                        defaultLocked = defaultLocked,
+                        fallbackKpId = fallbackKpId,
+                        fallbackSeason = seasonNum,
+                        fallbackEpisode = epNum
+                    )
+                }
+            StreamEpisodeOption(
+                season = seasonNum,
+                episode = epNum,
+                title = epTitle,
+                overview = eo.str("overview"),
+                voices = StreamVoiceGrouping.groupVoices(rawEpVoices)
+            )
+        }
+        return StreamSeasonOption(season = seasonNum, title = title, episodes = episodes)
+    }
+
+    private fun parseVoiceOption(
+        obj: JsonObject?,
+        defaultProvider: String? = null,
+        defaultLocked: Boolean = false,
+        fallbackKpId: Long? = null,
+        fallbackSeason: Int? = null,
+        fallbackEpisode: Int? = null
+    ): StreamVoiceOption? {
+        obj ?: return null
+        val rawProvider = obj.str("provider", "balancer", "source") ?: defaultProvider
+        val kpId = obj.longVal("kp_id", "kpId") ?: fallbackKpId
+        val season = obj.intVal("season", "seasonNumber", "season_number") ?: fallbackSeason
+        val episode = obj.intVal("episode", "episodeNumber", "episode_number") ?: fallbackEpisode
+        val audioIndex = obj.intVal("audio_index", "audioIndex")
+
+        val explicitKey = obj.str("playback_key", "playbackKey", "key", "vk_id", "vkId", "url")
+        val tokenMovie = obj.str("tokenMovie", "token_movie")
+        val translationId = obj.str("translationId", "translation_id")
+        val hdvbIframe = obj.str("iframe", "hdvbIframe")
+        val veoContentId = obj.str("contentId", "content_id")
+
+        var key = explicitKey?.trim().orEmpty()
+        val locked = defaultLocked ||
+            obj.boolVal("locked", "is_locked", "premium") == true ||
+            key.startsWith("alloha|locked|", ignoreCase = true)
+
+        if (key.isEmpty()) {
+            key = when {
+                !tokenMovie.isNullOrBlank() -> {
+                    val prefix = if (locked) "alloha|locked|" else "alloha|"
+                    "$prefix$tokenMovie|${translationId.orEmpty()}|${season ?: 0}|${episode ?: 0}"
+                }
+                !hdvbIframe.isNullOrBlank() -> {
+                    "hdvb|${season ?: 0}|${episode ?: 0}||$hdvbIframe"
+                }
+                !veoContentId.isNullOrBlank() && rawProvider.equals("veoveo", ignoreCase = true) -> {
+                    "veo:$veoContentId:${season ?: 0}:${episode ?: 0}"
+                }
+                audioIndex != null && kpId != null -> {
+                    "collaps|$kpId|${season ?: 0}|${episode ?: 0}|$audioIndex"
+                }
+                else -> return null
+            }
+        } else if (locked && key.startsWith("alloha|", ignoreCase = true) && !key.startsWith("alloha|locked|", ignoreCase = true)) {
+            key = "alloha|locked|" + key.substring("alloha|".length)
+        }
+
+        val label = obj.str("label", "name", "translator", "voice", "title") ?: "Озвучка"
+        val provider = StreamVoiceGrouping.canonicalBalancerName(rawProvider ?: inferProviderFromKey(key), key)
+        val parsedAlloha = if (AllohaKeyParser.isAllohaKey(key)) AllohaKeyParser.parse(key) else null
+        val qualityStr = obj.str("quality")
+        val resList = buildList {
+            extractArray(obj, "resolutions", "qualities").orEmpty().forEach { el ->
+                if (el.isJsonPrimitive) {
+                    el.asString.filter { c -> c.isDigit() }.toIntOrNull()?.takeIf { it > 0 }?.let { add(it) }
+                }
+            }
+            if (obj.boolVal("uhd") == true) add(2160)
+            StreamVoiceGrouping.parseQualityHeight(qualityStr)?.let { add(it) }
+        }.distinct().sortedDescending()
+
+        val qualityMap = if (resList.isNotEmpty()) {
+            resList.associateWith { key }
+        } else {
+            emptyMap()
+        }
+
+        return StreamVoiceOption(
+            label = label,
+            playbackKey = key,
+            provider = provider,
+            quality = qualityStr ?: resList.firstOrNull()?.let { "${it}p" },
+            isLocked = locked,
+            kpId = kpId,
+            resolutions = resList,
+            season = season ?: parsedAlloha?.season,
+            episode = episode ?: parsedAlloha?.episode,
+            audioIndex = audioIndex,
+            qualityPlaybackKeys = qualityMap
+        )
+    }
+
+    fun parseTorrents(root: JsonElement): List<TorrentEntry> {
+        val obj = root.asObj()
+        val result = mutableListOf<TorrentEntry>()
+        val topArr = extractArray(root, "data", "torrents", "items", "results")
+        if (topArr != null) {
+            topArr.forEach { el ->
+                parseTorrentObj(el.asObj(), fallbackSeason = null)?.let { result.add(it) }
+            }
+        }
+        val seasonsArr = obj?.let { extractArray(it, "seasons") }
+        if (seasonsArr != null) {
+            seasonsArr.forEach { sEl ->
+                val sObj = sEl.asObj() ?: return@forEach
+                val sNum = sObj.intVal("season", "season_number")
+                extractArray(sObj, "data", "torrents", "items").orEmpty().forEach { el ->
+                    parseTorrentObj(el.asObj(), fallbackSeason = sNum)?.let { result.add(it) }
                 }
             }
         }
         return result
     }
 
-    fun parseVideoSources(root: JsonElement): VideoSourcesBundle {
-        val obj = root.asObj() ?: return VideoSourcesBundle()
-        val kpId = obj.longVal("kp_id", "kinopoisk_id", "kpId")
-        val voicesArr = extractArray(obj, "voices", "sources", "items", "translations")
-        val voices = voicesArr.orEmpty().mapNotNull { parseVoiceOption(it.asObj()) }
-        val seasonsArr = extractArray(obj, "seasons")
-        val seasons = seasonsArr.orEmpty().mapNotNull { parseSeasonOption(it.asObj()) }
-        val hasLocked = voices.any { it.isLocked } ||
-            seasons.any { s -> s.episodes.any { e -> e.voices.any { it.isLocked } } }
-        return VideoSourcesBundle(
-            voices = voices,
-            seasons = seasons,
-            isSeries = seasons.isNotEmpty(),
-            hasLockedAlloha = hasLocked,
-            kpId = kpId
+    private fun parseTorrentObj(o: JsonObject?, fallbackSeason: Int?): TorrentEntry? {
+        o ?: return null
+        val link = o.str("magnet", "link", "url", "torrent_url") ?: return null
+        val title = o.str("title", "name") ?: return null
+        val rawSizeEl = o.get("size_bytes") ?: o.get("sizeBytes") ?: o.get("size")
+        val sizeBytes = parseSizeBytes(rawSizeEl) ?: 0L
+        val sizeText = o.str("size_text", "sizeText", "size_str")
+            ?: rawSizeEl?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString?.trim()
+                ?.takeIf { it.any { ch -> ch.isLetter() } }
+            ?: if (sizeBytes > 0) formatBytes(sizeBytes) else ""
+        val isScreen = o.boolVal("is_screen", "isScreen", "camrip", "screen") == true ||
+            title.contains("TS", ignoreCase = false) ||
+            title.contains("CAMRip", ignoreCase = true)
+        val explicitHash = o.str("info_hash", "infoHash", "hash")
+            ?: Regex("btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})", RegexOption.IGNORE_CASE)
+                .find(link)?.groupValues?.getOrNull(1)
+        val rawQuality = o.str("quality")?.let { q ->
+            val num = q.toIntOrNull()
+            if (num != null) "${num}p" else q
+        } ?: inferQualityFromTorrentTitle(title)
+        val voicesList = o.strList("voices")
+        val voice = o.str("voice", "translator", "audio")
+            ?: voicesList.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        val dateTsRaw = o.longVal("date_ts", "dateTs", "published_ts") ?: 0L
+        val dateTsMs = when {
+            dateTsRaw in 1L..9_999_999_999L -> dateTsRaw * 1000L
+            dateTsRaw > 9_999_999_999L -> dateTsRaw
+            else -> 0L
+        }
+        val rawDateStr = o.str("date", "published_at", "pubDate")
+        val formattedDate = formatTorrentDate(rawDateStr, dateTsMs)
+        val parsedTs = if (dateTsMs > 0L) dateTsMs else parseDateStringToMillis(rawDateStr)
+        val seasonNum = o.intVal("season") ?: fallbackSeason ?: inferSeasonFromTitle(title)
+
+        return TorrentEntry(
+            title = title,
+            magnetOrUrl = link,
+            sizeBytes = sizeBytes,
+            sizeText = sizeText,
+            seeders = o.intVal("seeders", "seeds") ?: 0,
+            peers = o.intVal("peers", "leechers") ?: 0,
+            quality = rawQuality,
+            voice = voice,
+            tracker = o.str("tracker", "source"),
+            isScreen = isScreen,
+            infoHash = explicitHash?.lowercase(),
+            publishedAt = formattedDate,
+            publishedTimestamp = parsedTs,
+            season = seasonNum
         )
     }
 
-    fun parseAllohaCatalog(root: JsonElement): VideoSourcesBundle = parseVideoSources(root)
-
-    private fun parseSeasonOption(obj: JsonObject?): StreamSeasonOption? {
-        obj ?: return null
-        val seasonNum = obj.intVal("season", "season_number", "number", "id") ?: return null
-        val title = obj.str("title", "name") ?: "Сезон $seasonNum"
-        val epsArr = extractArray(obj, "episodes", "items") ?: return null
-        val episodes = epsArr.mapNotNull { epEl ->
-            val eo = epEl.asObj() ?: return@mapNotNull null
-            val epNum = eo.intVal("episode", "episode_number", "number", "id") ?: return@mapNotNull null
-            val epTitle = eo.str("title", "name") ?: "Серия $epNum"
-            val epVoices = extractArray(eo, "voices", "sources", "translations").orEmpty()
-                .mapNotNull { parseVoiceOption(it.asObj()) }
-            StreamEpisodeOption(
-                season = seasonNum,
-                episode = epNum,
-                title = epTitle,
-                overview = eo.str("overview"),
-                voices = epVoices
-            )
+    private fun parseSizeBytes(el: JsonElement?): Long? {
+        if (el == null || el.isJsonNull || !el.isJsonPrimitive) return null
+        val prim = el.asJsonPrimitive
+        if (prim.isNumber) return runCatching { prim.asLong }.getOrNull()
+        val raw = prim.asString.trim()
+        raw.toLongOrNull()?.let { return it }
+        val norm = raw.replace('\u00A0', ' ').replace(',', '.')
+        val m = Regex("^([\\d.]+)\\s*([A-Za-zА-Яа-яЁё.]+)$").find(norm) ?: return null
+        val value = m.groupValues[1].toDoubleOrNull() ?: return null
+        val unit = m.groupValues[2].lowercase(Locale.ROOT).trimEnd('.')
+        val mult = when {
+            unit.startsWith("tb") || unit.startsWith("тб") -> 1024L * 1024L * 1024L * 1024L
+            unit.startsWith("gb") || unit.startsWith("гб") -> 1024L * 1024L * 1024L
+            unit.startsWith("mb") || unit.startsWith("мб") -> 1024L * 1024L
+            unit.startsWith("kb") || unit.startsWith("кб") -> 1024L
+            else -> return null
         }
-        return StreamSeasonOption(season = seasonNum, title = title, episodes = episodes)
+        return (value * mult).toLong()
     }
 
-    private fun parseVoiceOption(obj: JsonObject?): StreamVoiceOption? {
-        obj ?: return null
-        val key = obj.str("playback_key", "playbackKey", "key", "vk_id", "vkId", "url")
-            ?: return null
-        val label = obj.str("label", "name", "translator", "voice", "title") ?: "Озвучка"
-        val provider = obj.str("provider", "balancer", "source") ?: inferProviderFromKey(key)
-        val locked = obj.boolVal("locked", "is_locked", "premium") == true ||
-            key.startsWith("alloha|locked|", ignoreCase = true)
-        val parsedAlloha = if (AllohaKeyParser.isAllohaKey(key)) AllohaKeyParser.parse(key) else null
-        val resolutions = extractArray(obj, "resolutions", "qualities").orEmpty()
-            .mapNotNull { if (it.isJsonPrimitive) it.asString.filter { c -> c.isDigit() }.toIntOrNull() else null }
-        return StreamVoiceOption(
-            label = label,
-            playbackKey = key,
-            provider = provider,
-            quality = obj.str("quality"),
-            isLocked = locked,
-            kpId = obj.longVal("kp_id", "kpId"),
-            resolutions = resolutions,
-            season = obj.intVal("season") ?: parsedAlloha?.season,
-            episode = obj.intVal("episode") ?: parsedAlloha?.episode,
-            audioIndex = obj.intVal("audio_index", "audioIndex")
+    private fun inferQualityFromTorrentTitle(title: String): String? {
+        val lower = title.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> "2160p"
+            lower.contains("1080") -> "1080p"
+            lower.contains("720") -> "720p"
+            lower.contains("480") -> "480p"
+            else -> null
+        }
+    }
+
+    private fun inferSeasonFromTitle(title: String): Int? {
+        val m = Regex("(?:season|сезон|sezon|\\bs)\\s*[._-]?\\s*(\\d{1,2})\\b", RegexOption.IGNORE_CASE).find(title)
+            ?: Regex("\\b(\\d{1,2})\\s*[._-]?\\s*(?:season|сезон|sezon)", RegexOption.IGNORE_CASE).find(title)
+        return m?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..99 }
+    }
+
+    private fun formatTorrentDate(rawDate: String?, tsMs: Long): String? {
+        val fmt = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
+        if (tsMs > 0L) {
+            return fmt.format(Date(tsMs))
+        }
+        val clean = rawDate?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val parsed = parseDateStringToMillis(clean)
+        return if (parsed > 0L) fmt.format(Date(parsed)) else clean
+    }
+
+    private fun parseDateStringToMillis(raw: String?): Long {
+        val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return 0L
+        val patterns = listOf(
+            "dd.MM.yyyy",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd",
+            "EEE, dd MMM yyyy HH:mm:ss Z"
         )
-    }
-
-    fun parseTorrents(root: JsonElement): List<TorrentEntry> {
-        val arr = extractArray(root, "torrents", "items", "results", "data") ?: return emptyList()
-        return arr.mapNotNull { el ->
-            val o = el.asObj() ?: return@mapNotNull null
-            val link = o.str("magnet", "link", "url", "torrent_url") ?: return@mapNotNull null
-            val title = o.str("title", "name") ?: return@mapNotNull null
-            val sizeBytes = o.longVal("size_bytes", "sizeBytes", "size") ?: 0L
-            val sizeText = o.str("size_text", "sizeText", "size_str")
-                ?: if (sizeBytes > 0) formatBytes(sizeBytes) else ""
-            val isScreen = o.boolVal("is_screen", "isScreen", "camrip", "screen") == true ||
-                title.contains("TS", ignoreCase = false) ||
-                title.contains("CAMRip", ignoreCase = true)
-            val explicitHash = o.str("info_hash", "infoHash", "hash")
-                ?: Regex("btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})", RegexOption.IGNORE_CASE)
-                    .find(link)?.groupValues?.getOrNull(1)
-            TorrentEntry(
-                title = title,
-                magnetOrUrl = link,
-                sizeBytes = sizeBytes,
-                sizeText = sizeText,
-                seeders = o.intVal("seeders", "seeds") ?: 0,
-                peers = o.intVal("peers", "leechers") ?: 0,
-                quality = o.str("quality"),
-                voice = o.str("voice", "translator", "audio"),
-                tracker = o.str("tracker", "source"),
-                isScreen = isScreen,
-                infoHash = explicitHash?.lowercase()
-            )
+        for (pattern in patterns) {
+            val sdf = SimpleDateFormat(pattern, Locale.US)
+            val parsed = runCatching { sdf.parse(clean)?.time }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
         }
+        return 0L
     }
 
     fun parseScreenOnlyIds(root: JsonElement): Set<String> {

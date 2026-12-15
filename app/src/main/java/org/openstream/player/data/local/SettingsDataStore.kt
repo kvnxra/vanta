@@ -44,6 +44,16 @@ data class AppSettings(
     val torznabApiKey: String = "",
     val subtitleFontSizeSp: Float = 18f,
     val subtitleBgAlpha: Float = 0.45f,
+    val subtitleScalePercent: Int = 100,
+    val subtitleColor: String = "Белый",
+    val subtitleBgMode: String = "Полупрозрачный",
+    val dolbyDecoderMode: String = "FFmpeg",
+    val volumeNormalizationEnabled: Boolean = false,
+    val playerGesturesEnabled: Boolean = true,
+    val hudAutoHideSeconds: Int = 5,
+    val alwaysShowClock: Boolean = false,
+    val playerResizeMode: String = "По умолчанию",
+    val preferredStreamQuality: String = "",
     val autoSkipAds: Boolean = true
 )
 
@@ -78,6 +88,16 @@ class SettingsDataStore(private val context: Context) {
             torznabApiKey = prefs[Keys.TORZNAB_API_KEY] ?: "",
             subtitleFontSizeSp = prefs[Keys.SUBTITLE_FONT_SIZE] ?: 18f,
             subtitleBgAlpha = prefs[Keys.SUBTITLE_BG_ALPHA] ?: 0.45f,
+            subtitleScalePercent = prefs[Keys.SUBTITLE_SCALE_PCT] ?: 100,
+            subtitleColor = prefs[Keys.SUBTITLE_COLOR] ?: "Белый",
+            subtitleBgMode = prefs[Keys.SUBTITLE_BG_MODE] ?: "Полупрозрачный",
+            dolbyDecoderMode = prefs[Keys.DOLBY_DECODER] ?: "FFmpeg",
+            volumeNormalizationEnabled = prefs[Keys.VOLUME_NORMALIZATION] ?: false,
+            playerGesturesEnabled = prefs[Keys.PLAYER_GESTURES] ?: true,
+            hudAutoHideSeconds = prefs[Keys.HUD_AUTO_HIDE_SEC] ?: 5,
+            alwaysShowClock = prefs[Keys.ALWAYS_SHOW_CLOCK] ?: false,
+            playerResizeMode = prefs[Keys.PLAYER_RESIZE_MODE] ?: "По умолчанию",
+            preferredStreamQuality = prefs[Keys.PREFERRED_STREAM_QUALITY] ?: "",
             autoSkipAds = prefs[Keys.AUTO_SKIP_ADS] ?: true
         )
     }
@@ -109,7 +129,66 @@ class SettingsDataStore(private val context: Context) {
         it[Keys.SUBTITLE_FONT_SIZE] = fontSizeSp
         it[Keys.SUBTITLE_BG_ALPHA] = bgAlpha
     }
+    suspend fun setSubtitleAppearance(
+        scalePercent: Int,
+        color: String,
+        bgMode: String
+    ) = edit {
+        it[Keys.SUBTITLE_SCALE_PCT] = scalePercent.coerceIn(75, 200)
+        it[Keys.SUBTITLE_COLOR] = color
+        it[Keys.SUBTITLE_BG_MODE] = bgMode
+        it[Keys.SUBTITLE_FONT_SIZE] = 18f * (scalePercent.coerceIn(75, 200) / 100f)
+        it[Keys.SUBTITLE_BG_ALPHA] = when (bgMode) {
+            "Без фона" -> 0f
+            "Чёрный" -> 0.90f
+            else -> 0.45f
+        }
+    }
+    suspend fun setPreferredStreamQuality(quality: String) = edit {
+        it[Keys.PREFERRED_STREAM_QUALITY] = quality.trim()
+    }
+    suspend fun setDolbyDecoderMode(mode: String) = edit { it[Keys.DOLBY_DECODER] = mode }
+    suspend fun setVolumeNormalizationEnabled(enabled: Boolean) = edit { it[Keys.VOLUME_NORMALIZATION] = enabled }
+    suspend fun setPlayerGesturesEnabled(enabled: Boolean) = edit { it[Keys.PLAYER_GESTURES] = enabled }
+    suspend fun setHudAutoHideSeconds(seconds: Int) = edit { it[Keys.HUD_AUTO_HIDE_SEC] = seconds }
+    suspend fun setAlwaysShowClock(enabled: Boolean) = edit { it[Keys.ALWAYS_SHOW_CLOCK] = enabled }
+    suspend fun setPlayerResizeMode(mode: String) = edit { it[Keys.PLAYER_RESIZE_MODE] = mode }
     suspend fun setAutoSkipAds(enabled: Boolean) = edit { it[Keys.AUTO_SKIP_ADS] = enabled }
+
+    private val playbackPrefs by lazy {
+        context.getSharedPreferences("vanta_playback_memory", Context.MODE_PRIVATE)
+    }
+
+    fun getLastVoiceKey(movieId: String, season: Int, episode: Int): String? {
+        return playbackPrefs.getString("voice_${movieId}_${season}_${episode}", null)
+            ?: playbackPrefs.getString("voice_${movieId}_default", null)
+    }
+
+    fun saveLastVoiceKey(movieId: String, season: Int, episode: Int, voiceId: String) {
+        playbackPrefs.edit()
+            .putString("voice_${movieId}_${season}_${episode}", voiceId)
+            .putString("voice_${movieId}_default", voiceId)
+            .apply()
+    }
+
+    fun markTorrentLaunched(movieId: String, torrentKey: String) {
+        if (torrentKey.isBlank()) return
+        val key = "torrents_$movieId"
+        val current = playbackPrefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
+        current.add(torrentKey)
+        playbackPrefs.edit()
+            .putStringSet(key, current)
+            .putString("last_torrent_$movieId", torrentKey)
+            .apply()
+    }
+
+    fun getLaunchedTorrents(movieId: String): Set<String> {
+        return playbackPrefs.getStringSet("torrents_$movieId", emptySet()).orEmpty()
+    }
+
+    fun getLastTorrentKey(movieId: String): String? {
+        return playbackPrefs.getString("last_torrent_$movieId", null)
+    }
 
     private suspend inline fun edit(crossinline block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
         context.settingsDataStore.edit { block(it) }
@@ -135,6 +214,16 @@ class SettingsDataStore(private val context: Context) {
         val TORZNAB_API_KEY = stringPreferencesKey("torznab_api_key")
         val SUBTITLE_FONT_SIZE = floatPreferencesKey("subtitle_font_size")
         val SUBTITLE_BG_ALPHA = floatPreferencesKey("subtitle_bg_alpha")
+        val SUBTITLE_SCALE_PCT = intPreferencesKey("subtitle_scale_pct")
+        val SUBTITLE_COLOR = stringPreferencesKey("subtitle_color")
+        val SUBTITLE_BG_MODE = stringPreferencesKey("subtitle_bg_mode")
+        val DOLBY_DECODER = stringPreferencesKey("dolby_decoder")
+        val VOLUME_NORMALIZATION = booleanPreferencesKey("volume_normalization")
+        val PLAYER_GESTURES = booleanPreferencesKey("player_gestures")
+        val HUD_AUTO_HIDE_SEC = intPreferencesKey("hud_auto_hide_sec")
+        val ALWAYS_SHOW_CLOCK = booleanPreferencesKey("always_show_clock")
+        val PLAYER_RESIZE_MODE = stringPreferencesKey("player_resize_mode")
+        val PREFERRED_STREAM_QUALITY = stringPreferencesKey("preferred_stream_quality")
         val AUTO_SKIP_ADS = booleanPreferencesKey("auto_skip_ads")
     }
 }

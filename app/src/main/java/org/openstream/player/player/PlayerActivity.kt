@@ -3,11 +3,13 @@ package org.openstream.player.player
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.AudioManager
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
@@ -23,7 +25,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
@@ -33,6 +40,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -43,10 +51,12 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
@@ -59,7 +69,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -77,6 +86,7 @@ import org.openstream.player.data.local.WatchHistoryEntity
 import org.openstream.player.data.local.WatchProgressEntity
 import org.openstream.player.data.resolver.VideoCodecSupport
 import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -94,9 +104,12 @@ class PlayerActivity : ComponentActivity() {
     private var playerViewRef: PlayerView? = null
     private var subtitleViewRef: SubtitleView? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var dynamicsProcessing: Any? = null
 
     private var currentResolvedStream: ResolvedStream? = null
     private var currentStreamUrl: String? = null
+    private var currentStreamHeaders: Map<String, String> = emptyMap()
+    private var currentStreamSubtitles: List<ExternalSubtitle> = emptyList()
     private var currentTorrentHash: String? = null
     private var currentVideoSize: VideoSize = VideoSize.UNKNOWN
     private var adSkips: List<AdSkipInterval> = emptyList()
@@ -112,6 +125,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         enableEdgeToEdge()
         hideSystemBars()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -127,21 +141,57 @@ class PlayerActivity : ComponentActivity() {
             it.season == launchRequest.initialSeason && it.episode == launchRequest.initialEpisode
         }.coerceAtLeast(0)
 
+        val settings = appContainer.currentSettings
+        val decoderLabel = if (settings.decoderPreference == DecoderPreference.PREFER_FFMPEG) {
+            "FFmpeg"
+        } else {
+            "Аппаратный"
+        }
+
         uiState.update {
             it.copy(
                 title = launchRequest.title,
+                year = launchRequest.year,
                 episodes = launchRequest.episodes,
                 currentEpisodeIndex = startEpIndex,
-                subtitleFontSizeSp = appContainer.currentSettings.subtitleFontSizeSp,
-                subtitleBgAlpha = appContainer.currentSettings.subtitleBgAlpha
+                isLandscape = true,
+                decoderLabel = decoderLabel,
+                dolbyDecoderLabel = settings.dolbyDecoderMode,
+                volumeNormalizationEnabled = settings.volumeNormalizationEnabled,
+                gesturesEnabled = settings.playerGesturesEnabled,
+                autoHideSeconds = settings.hudAutoHideSeconds,
+                alwaysShowClock = settings.alwaysShowClock,
+                resizeModeLabel = settings.playerResizeMode,
+                subtitleFontSizeSp = settings.subtitleFontSizeSp,
+                subtitleBgAlpha = settings.subtitleBgAlpha,
+                subtitleScalePercent = settings.subtitleScalePercent,
+                subtitleColor = settings.subtitleColor,
+                subtitleBgMode = settings.subtitleBgMode,
+                videoDecoderName = decoderLabel
             )
         }
 
         initPlayer()
 
         setContent {
-            val state by uiState.asStateFlow().collectAsStateWithLifecycle()
-            OpenStreamTheme(dynamicColor = appContainer.currentSettings.dynamicColorEnabled) {
+            OpenStreamTheme {
+                val state by uiState.collectAsStateWithLifecycle()
+                var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                var hasOpenModal by remember { mutableStateOf(false) }
+
+                LaunchedEffect(
+                    state.isHudVisible,
+                    state.isPlaying,
+                    state.autoHideSeconds,
+                    hasOpenModal,
+                    lastInteractionMs
+                ) {
+                    if (state.isHudVisible && state.isPlaying && !hasOpenModal) {
+                        delay(state.autoHideSeconds.coerceIn(3, 15) * 1000L)
+                        uiState.update { it.copy(isHudVisible = false) }
+                    }
+                }
+
                 Box(modifier = Modifier.fillMaxSize()) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
@@ -149,17 +199,18 @@ class PlayerActivity : ComponentActivity() {
                             FrameLayout(ctx).apply {
                                 val pv = PlayerView(ctx).apply {
                                     useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    subtitleView?.visibility = View.GONE
                                     player = exoPlayer
+                                    resizeMode = resolveResizeMode(state.resizeModeLabel)
                                 }
                                 val sv = SubtitleView(ctx).apply {
-                                    setApplyEmbeddedStyles(false)
-                                    setApplyEmbeddedFontSizes(false)
+                                    applySubtitleStyle(
+                                        scalePercent = state.subtitleScalePercent,
+                                        colorLabel = state.subtitleColor,
+                                        bgMode = state.subtitleBgMode
+                                    )
                                 }
                                 playerViewRef = pv
                                 subtitleViewRef = sv
-                                applySubtitleStyle(state.subtitleFontSizeSp, state.subtitleBgAlpha)
                                 addView(
                                     pv,
                                     FrameLayout.LayoutParams(
@@ -177,24 +228,40 @@ class PlayerActivity : ComponentActivity() {
                             }
                         },
                         update = {
-                            applyVideoZoom(state.zoomScale)
+                            applyResizeModeAndZoom(state.resizeModeLabel, state.zoomScale)
+                            applySubtitleStyle(
+                                scalePercent = state.subtitleScalePercent,
+                                colorLabel = state.subtitleColor,
+                                bgMode = state.subtitleBgMode
+                            )
                         }
                     )
 
                     PlayerHudOverlay(
                         state = state,
+                        onUserInteraction = {
+                            lastInteractionMs = System.currentTimeMillis()
+                        },
                         onToggleHud = {
+                            lastInteractionMs = System.currentTimeMillis()
                             uiState.update { it.copy(isHudVisible = !it.isHudVisible) }
                         },
                         onToggleLock = {
+                            lastInteractionMs = System.currentTimeMillis()
                             uiState.update { it.copy(isLocked = !it.isLocked, isHudVisible = true) }
                         },
+                        onToggleOrientation = {
+                            lastInteractionMs = System.currentTimeMillis()
+                            toggleOrientation()
+                        },
                         onPlayPause = {
+                            lastInteractionMs = System.currentTimeMillis()
                             exoPlayer?.let { p ->
                                 if (p.isPlaying) p.pause() else p.play()
                             }
                         },
                         onSeekBy = { deltaMs ->
+                            lastInteractionMs = System.currentTimeMillis()
                             exoPlayer?.let { p ->
                                 val target = (p.currentPosition + deltaMs).coerceIn(0L, p.duration.coerceAtLeast(0L))
                                 p.seekTo(target)
@@ -202,26 +269,110 @@ class PlayerActivity : ComponentActivity() {
                             }
                         },
                         onSeekTo = { posMs ->
+                            lastInteractionMs = System.currentTimeMillis()
                             exoPlayer?.seekTo(posMs)
                             uiState.update { it.copy(positionMs = posMs) }
                         },
                         onSelectQuality = ::selectQuality,
                         onSelectAudio = ::selectAudioTrack,
                         onSelectSubtitle = ::selectSubtitleTrack,
-                        onSubtitleStyleChange = { sizeSp, alpha ->
-                            uiState.update { it.copy(subtitleFontSizeSp = sizeSp, subtitleBgAlpha = alpha) }
-                            applySubtitleStyle(sizeSp, alpha)
-                            lifecycleScope.launch {
-                                appContainer.settingsDataStore.setSubtitleStyle(sizeSp, alpha)
-                            }
-                        },
                         onSpeedChange = { speed ->
+                            lastInteractionMs = System.currentTimeMillis()
                             exoPlayer?.playbackParameters = PlaybackParameters(speed)
                             uiState.update { it.copy(playbackSpeed = speed) }
                         },
+                        onResizeModeChange = { mode ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            uiState.update { it.copy(resizeModeLabel = mode) }
+                            applyResizeModeAndZoom(mode, uiState.value.zoomScale)
+                            lifecycleScope.launch {
+                                appContainer.settingsDataStore.setPlayerResizeMode(mode)
+                            }
+                        },
                         onZoomChange = { zoom ->
+                            lastInteractionMs = System.currentTimeMillis()
                             uiState.update { it.copy(zoomScale = zoom) }
-                            applyVideoZoom(zoom)
+                            applyResizeModeAndZoom(uiState.value.resizeModeLabel, zoom)
+                        },
+                        onDecoderPreferenceChange = { label ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            val pref = if (label == "FFmpeg") {
+                                DecoderPreference.PREFER_FFMPEG
+                            } else {
+                                DecoderPreference.AUTO_HW_FIRST
+                            }
+                            uiState.update { it.copy(decoderLabel = label, videoDecoderName = label) }
+                            lifecycleScope.launch {
+                                appContainer.settingsDataStore.setDecoderPreference(pref)
+                            }
+                            rebuildPlayerPreservingPosition(
+                                decoderPref = pref,
+                                dolbyMode = uiState.value.dolbyDecoderLabel
+                            )
+                        },
+                        onDolbyDecoderChange = { mode ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            uiState.update { it.copy(dolbyDecoderLabel = mode) }
+                            lifecycleScope.launch {
+                                appContainer.settingsDataStore.setDolbyDecoderMode(mode)
+                            }
+                            val pref = if (uiState.value.decoderLabel == "FFmpeg") {
+                                DecoderPreference.PREFER_FFMPEG
+                            } else {
+                                DecoderPreference.AUTO_HW_FIRST
+                            }
+                            rebuildPlayerPreservingPosition(decoderPref = pref, dolbyMode = mode)
+                        },
+                        onVolumeNormalizationChange = { enabled ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            uiState.update { it.copy(volumeNormalizationEnabled = enabled) }
+                            lifecycleScope.launch {
+                                appContainer.settingsDataStore.setVolumeNormalizationEnabled(enabled)
+                            }
+                            exoPlayer?.audioSessionId?.let(::attachAudioEffects)
+                        },
+                        onGesturesEnabledChange = { enabled ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            uiState.update { it.copy(gesturesEnabled = enabled) }
+                            lifecycleScope.launch {
+                                appContainer.settingsDataStore.setPlayerGesturesEnabled(enabled)
+                            }
+                        },
+                        onHudAutoHideSecondsChange = { sec ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            uiState.update { it.copy(autoHideSeconds = sec) }
+                            lifecycleScope.launch {
+                                appContainer.settingsDataStore.setHudAutoHideSeconds(sec)
+                            }
+                        },
+                        onAlwaysShowClockChange = { enabled ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            uiState.update { it.copy(alwaysShowClock = enabled) }
+                            lifecycleScope.launch {
+                                appContainer.settingsDataStore.setAlwaysShowClock(enabled)
+                            }
+                        },
+                        onSubtitleAppearanceChange = { scalePercent, colorLabel, bgMode ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            val fontSizeSp = 18f * (scalePercent.coerceIn(75, 200) / 100f)
+                            val alpha = when (bgMode) {
+                                "Без фона" -> 0f
+                                "Чёрный" -> 1.0f
+                                else -> 0.53f
+                            }
+                            uiState.update {
+                                it.copy(
+                                    subtitleScalePercent = scalePercent,
+                                    subtitleColor = colorLabel,
+                                    subtitleBgMode = bgMode,
+                                    subtitleFontSizeSp = fontSizeSp,
+                                    subtitleBgAlpha = alpha
+                                )
+                            }
+                            applySubtitleStyle(scalePercent, colorLabel, bgMode)
+                            lifecycleScope.launch {
+                                appContainer.settingsDataStore.setSubtitleAppearance(scalePercent, colorLabel, bgMode)
+                            }
                         },
                         onVolumeAdjustDelta = ::adjustVolumeDelta,
                         onBoostChange = ::applyVolumeBoost,
@@ -229,7 +380,11 @@ class PlayerActivity : ComponentActivity() {
                         onSelectEpisode = ::loadEpisodeByIndex,
                         onEnterPip = ::enterPipMode,
                         onOpenExternal = ::launchExternalPlayer,
-                        onBack = { finish() }
+                        onBack = { finish() },
+                        onModalVisibilityChange = { open ->
+                            hasOpenModal = open
+                            if (open) lastInteractionMs = System.currentTimeMillis()
+                        }
                     )
                 }
             }
@@ -238,13 +393,18 @@ class PlayerActivity : ComponentActivity() {
         startCurrentMedia()
     }
 
-    private fun initPlayer() {
-        val settings = appContainer.currentSettings
+    private fun initPlayer(
+        decoderPreference: DecoderPreference = appContainer.currentSettings.decoderPreference,
+        dolbyDecoderMode: String = appContainer.currentSettings.dolbyDecoderMode
+    ) {
         val displaySupportsDv = currentDisplaySupportsDolbyVision()
-        val extMode = if (settings.decoderPreference == DecoderPreference.PREFER_FFMPEG || !displaySupportsDv) {
-            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-        } else {
-            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+        val extMode = when {
+            decoderPreference == DecoderPreference.PREFER_FFMPEG || !displaySupportsDv ->
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            dolbyDecoderMode == "FFmpeg" ->
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            else ->
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
         }
 
         val renderersFactory = FfmpegRenderersFactory(this)
@@ -264,6 +424,17 @@ class PlayerActivity : ComponentActivity() {
                 .build()
             uiState.update { it.copy(dvFallbackActive = true) }
         }
+
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                uiState.update { it.copy(videoDecoderName = decoderName) }
+            }
+        })
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -297,14 +468,20 @@ class PlayerActivity : ComponentActivity() {
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 currentVideoSize = videoSize
-                val badge = if (videoSize.width > 0 && videoSize.height > 0) {
-                    "${videoSize.width}x${videoSize.height}"
-                } else ""
-                uiState.update { it.copy(codecBadge = badge) }
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val resolution = "${videoSize.width}×${videoSize.height}"
+                    val badge = "${videoSize.height}p"
+                    uiState.update {
+                        it.copy(
+                            codecBadge = badge,
+                            videoResolution = resolution
+                        )
+                    }
+                }
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                attachLoudnessEnhancer(audioSessionId)
+                attachAudioEffects(audioSessionId)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -335,8 +512,40 @@ class PlayerActivity : ComponentActivity() {
 
         exoPlayer = player
         playerViewRef?.player = player
-        attachLoudnessEnhancer(player.audioSessionId)
+        attachAudioEffects(player.audioSessionId)
         startTickerLoops()
+    }
+
+    private fun rebuildPlayerPreservingPosition(
+        decoderPref: DecoderPreference,
+        dolbyMode: String
+    ) {
+        val url = currentStreamUrl ?: return
+        val oldPlayer = exoPlayer
+        val pos = oldPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val wasPlaying = oldPlayer?.isPlaying ?: true
+        val speed = uiState.value.playbackSpeed
+
+        releaseAudioEffects()
+        tickerJob?.cancel()
+        adSkipJob?.cancel()
+        oldPlayer?.release()
+        exoPlayer = null
+
+        initPlayer(decoderPreference = decoderPref, dolbyDecoderMode = dolbyMode)
+        exoPlayer?.playbackParameters = PlaybackParameters(speed)
+        playUrl(url, currentStreamHeaders, currentStreamSubtitles, pos)
+        exoPlayer?.playWhenReady = wasPlaying
+    }
+
+    private fun toggleOrientation() {
+        val nextLandscape = !uiState.value.isLandscape
+        requestedOrientation = if (nextLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
+        uiState.update { it.copy(isLandscape = nextLandscape) }
     }
 
     private fun startCurrentMedia() {
@@ -400,7 +609,7 @@ class PlayerActivity : ComponentActivity() {
                     stat?.files?.maxByOrNull { it.length }?.id ?: 1
                 }
                 val streamUrl = client.buildStreamPlayUrl(magnet, fileIdx)
-                startTorrBufferMonitor(hash)
+                startTorrBufferMonitor(hash, magnet)
                 playUrl(streamUrl, emptyMap(), emptyList(), resumePos)
                 return@launch
             }
@@ -451,6 +660,9 @@ class PlayerActivity : ComponentActivity() {
         startPositionMs: Long
     ) {
         currentStreamUrl = url
+        currentStreamHeaders = headers
+        currentStreamSubtitles = subtitles
+
         val useIpv4 = currentResolvedStream?.ipHint.equals("IPv4", ignoreCase = true)
         val httpClient = if (useIpv4) appContainer.ipv4HttpClient else appContainer.baseHttpClient
         val okHttpFactory = OkHttpDataSource.Factory(httpClient)
@@ -473,6 +685,10 @@ class PlayerActivity : ComponentActivity() {
             .setSubtitleConfigurations(subConfigs)
             .build()
 
+        uiState.update {
+            it.copy(streamContainerFormat = detectContainerFormat(url, null))
+        }
+
         val player = exoPlayer ?: return
         player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItem))
         player.prepare()
@@ -481,7 +697,6 @@ class PlayerActivity : ComponentActivity() {
         }
         player.playWhenReady = true
 
-        // Populate direct quality choices if any
         val directQualities = currentResolvedStream?.directUrls.orEmpty().map { q ->
             PlayerQualityOption(
                 id = "direct_${q.label}",
@@ -498,8 +713,13 @@ class PlayerActivity : ComponentActivity() {
 
     private fun refreshTrackLists(tracks: Tracks) {
         val qualities = mutableListOf<PlayerQualityOption>()
-        val audioList = mutableListOf<PlayerTrackOption>()
+        val rawAudioList = mutableListOf<PlayerTrackOption>()
         val subList = mutableListOf<PlayerTrackOption>()
+
+        var selectedVideoFormat: Format? = null
+        var fallbackVideoFormat: Format? = null
+        var selectedAudioFormat: Format? = null
+        var fallbackAudioFormat: Format? = null
 
         for ((gIdx, group) in tracks.groups.withIndex()) {
             when (group.type) {
@@ -507,6 +727,9 @@ class PlayerActivity : ComponentActivity() {
                     for (tIdx in 0 until group.length) {
                         if (!group.isTrackSupported(tIdx)) continue
                         val fmt = group.getTrackFormat(tIdx)
+                        if (fallbackVideoFormat == null) fallbackVideoFormat = fmt
+                        val selected = group.isTrackSelected(tIdx)
+                        if (selected) selectedVideoFormat = fmt
                         if (fmt.height > 0) {
                             qualities.add(
                                 PlayerQualityOption(
@@ -515,7 +738,7 @@ class PlayerActivity : ComponentActivity() {
                                     height = fmt.height,
                                     groupIndex = gIdx,
                                     trackIndex = tIdx,
-                                    isSelected = group.isTrackSelected(tIdx)
+                                    isSelected = selected
                                 )
                             )
                         }
@@ -525,15 +748,24 @@ class PlayerActivity : ComponentActivity() {
                 C.TRACK_TYPE_AUDIO -> {
                     for (tIdx in 0 until group.length) {
                         val fmt = group.getTrackFormat(tIdx)
+                        if (fallbackAudioFormat == null) fallbackAudioFormat = fmt
+                        val selected = group.isTrackSelected(tIdx)
+                        if (selected) selectedAudioFormat = fmt
                         val mappedLabel = collapsAudioLabels[tIdx]
-                        val fallbackLabel = fmt.label ?: fmt.language?.uppercase() ?: "Дорожка ${audioList.size + 1}"
-                        audioList.add(
+                        val langCode = fmt.language.orEmpty()
+                        val fallbackLabel = fmt.label?.takeIf { it.isNotBlank() }
+                            ?: formatLanguageName(langCode).takeIf { it.isNotBlank() }
+                            ?: "Дорожка ${rawAudioList.size + 1}"
+                        rawAudioList.add(
                             PlayerTrackOption(
                                 id = "aud_${gIdx}_$tIdx",
                                 groupIndex = gIdx,
                                 trackIndex = tIdx,
                                 label = mappedLabel ?: fallbackLabel,
-                                isSelected = group.isTrackSelected(tIdx)
+                                isSelected = selected,
+                                language = langCode,
+                                channelCount = fmt.channelCount,
+                                codecs = fmt.sampleMimeType ?: fmt.codecs.orEmpty()
                             )
                         )
                     }
@@ -542,14 +774,18 @@ class PlayerActivity : ComponentActivity() {
                 C.TRACK_TYPE_TEXT -> {
                     for (tIdx in 0 until group.length) {
                         val fmt = group.getTrackFormat(tIdx)
-                        val label = fmt.label ?: fmt.language?.uppercase() ?: "Субтитры ${subList.size + 1}"
+                        val langCode = fmt.language.orEmpty()
+                        val label = fmt.label?.takeIf { it.isNotBlank() }
+                            ?: formatLanguageName(langCode).takeIf { it.isNotBlank() }
+                            ?: "Субтитры ${subList.size + 1}"
                         subList.add(
                             PlayerTrackOption(
                                 id = "sub_${gIdx}_$tIdx",
                                 groupIndex = gIdx,
                                 trackIndex = tIdx,
                                 label = label,
-                                isSelected = group.isTrackSelected(tIdx)
+                                isSelected = group.isTrackSelected(tIdx),
+                                language = langCode
                             )
                         )
                     }
@@ -557,16 +793,43 @@ class PlayerActivity : ComponentActivity() {
             }
         }
 
+        val deduplicatedAudio = PlayerTrackDeduplicator.deduplicateAudioTracks(rawAudioList)
+        val activeVideo = selectedVideoFormat ?: fallbackVideoFormat
+        val activeAudioFmt = selectedAudioFormat ?: fallbackAudioFormat
+        val selectedAudioOpt = deduplicatedAudio.firstOrNull { it.isSelected } ?: deduplicatedAudio.firstOrNull()
+
+        val activeAudioDisplay = selectedAudioOpt?.label
+            ?.takeIf { it.isNotBlank() }
+            ?: formatLanguageName(activeAudioFmt?.language.orEmpty())
+
+        val channelsLabel = formatChannelLayout(
+            activeAudioFmt?.channelCount?.takeIf { it > 0 } ?: selectedAudioOpt?.channelCount ?: 0
+        ).ifBlank { "2.0" }
+
         uiState.update { cur ->
             val mergedQualities = if (qualities.isNotEmpty()) {
                 qualities.distinctBy { it.height }.sortedByDescending { it.height }
             } else {
                 cur.qualities
             }
+            val heightBadge = activeVideo?.height?.takeIf { it > 0 }?.let { "${it}p" } ?: cur.codecBadge
+            val resolutionLabel = if (activeVideo != null && activeVideo.width > 0 && activeVideo.height > 0) {
+                "${activeVideo.width}×${activeVideo.height}"
+            } else {
+                cur.videoResolution
+            }
             cur.copy(
                 qualities = mergedQualities,
-                audioTracks = audioList,
-                subtitleTracks = subList
+                audioTracks = deduplicatedAudio,
+                subtitleTracks = subList,
+                codecBadge = heightBadge,
+                streamContainerFormat = detectContainerFormat(currentStreamUrl.orEmpty(), activeVideo),
+                videoCodec = formatVideoCodecLabel(activeVideo),
+                videoResolution = resolutionLabel,
+                videoDynamicRange = detectDynamicRange(activeVideo),
+                audioChannelsLabel = channelsLabel,
+                audioCodec = formatAudioCodecLabel(activeAudioFmt),
+                activeAudioLabel = activeAudioDisplay
             )
         }
     }
@@ -659,19 +922,40 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun startTorrBufferMonitor(hash: String) {
+    private fun startTorrBufferMonitor(hash: String, magnet: String) {
         torrCacheJob?.cancel()
         if (hash.isBlank()) return
         torrCacheJob = lifecycleScope.launch {
             while (isActive) {
-                val state = appContainer.torrServeClient.getCacheState(hash).getOrNull()
-                if (state != null) {
-                    val mb = state.filledBytes / (1024f * 1024f)
-                    val pct = if (state.capacityBytes > 0) {
-                        ((state.filledBytes * 100f) / state.capacityBytes).toInt().coerceIn(0, 100)
+                val cache = appContainer.torrServeClient.getCacheState(hash).getOrNull()
+                val stat = if (magnet.isNotBlank()) {
+                    appContainer.torrServeClient.getStreamStat(magnet).getOrNull()
+                } else {
+                    null
+                }
+                if (cache != null || stat != null) {
+                    val configuredLimitBytes = appContainer.currentSettings.torrBufferSizeMb.toLong() * 1024L * 1024L
+                    val capacityBytes = cache?.capacityBytes?.takeIf { it > 0L } ?: configuredLimitBytes
+                    val filledBytes = cache?.filledBytes?.takeIf { it > 0L } ?: stat?.preloadedBytes ?: 0L
+                    val filledMb = filledBytes / (1024f * 1024f)
+                    val limitMb = capacityBytes / (1024f * 1024f)
+                    val pct = if (capacityBytes > 0L) {
+                        ((filledBytes * 100f) / capacityBytes).toInt().coerceIn(0, 100)
                     } else 0
+                    val activePeers = stat?.activePeers ?: 0
+                    val totalPeers = stat?.totalPeers ?: 0
                     uiState.update {
-                        it.copy(torrBufferText = String.format("Буфер: %.1f МБ (%d%%)", mb, pct))
+                        it.copy(
+                            torrBufferText = String.format(
+                                Locale.US,
+                                "Буфер: %d%% · %.1f / %.0f МБ · Пиры: %d/%d",
+                                pct,
+                                filledMb,
+                                limitMb,
+                                activePeers,
+                                totalPeers
+                            )
+                        )
                     }
                 }
                 delay(2000L)
@@ -710,16 +994,61 @@ class PlayerActivity : ComponentActivity() {
         player.playWhenReady = true
     }
 
-    private fun attachLoudnessEnhancer(sessionId: Int) {
+    private fun attachAudioEffects(sessionId: Int) {
         if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        val normEnabled = uiState.value.volumeNormalizationEnabled
+        val boost = uiState.value.volumeBoostPercent
         runCatching {
             loudnessEnhancer?.release()
             loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
-                val boost = uiState.value.volumeBoostPercent
-                val gainMb = ((boost - 100).coerceIn(0, 100)) * 15
+                val baseNormMb = if (normEnabled && boost == 100) 250 else 0
+                val gainMb = ((boost - 100).coerceIn(0, 100)) * 15 + baseNormMb
                 setTargetGain(gainMb)
-                enabled = boost > 100
+                enabled = gainMb > 0
             }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                (dynamicsProcessing as? DynamicsProcessing)?.release()
+                if (normEnabled) {
+                    val cfg = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        2,
+                        false,
+                        0,
+                        false,
+                        0,
+                        false,
+                        0,
+                        true
+                    ).setLimiterAllChannelsTo(
+                        DynamicsProcessing.Limiter(
+                            true,
+                            true,
+                            0,
+                            2f,
+                            80f,
+                            8f,
+                            -3f,
+                            3f
+                        )
+                    ).build()
+                    dynamicsProcessing = DynamicsProcessing(0, sessionId, cfg).apply {
+                        enabled = true
+                    }
+                } else {
+                    dynamicsProcessing = null
+                }
+            }
+        }
+    }
+
+    private fun releaseAudioEffects() {
+        runCatching { loudnessEnhancer?.release() }
+        loudnessEnhancer = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { (dynamicsProcessing as? DynamicsProcessing)?.release() }
+            dynamicsProcessing = null
         }
     }
 
@@ -727,9 +1056,11 @@ class PlayerActivity : ComponentActivity() {
         val clamped = percent.coerceIn(100, 200)
         uiState.update { it.copy(volumeBoostPercent = clamped) }
         runCatching {
+            val normBonus = if (uiState.value.volumeNormalizationEnabled && clamped == 100) 250 else 0
+            val gainMb = (clamped - 100) * 15 + normBonus
             loudnessEnhancer?.apply {
-                setTargetGain((clamped - 100) * 15)
-                enabled = clamped > 100
+                setTargetGain(gainMb)
+                enabled = gainMb > 0
             }
         }
     }
@@ -767,13 +1098,23 @@ class PlayerActivity : ComponentActivity() {
         uiState.update { it.copy(brightnessPercent = (next * 100f).roundToInt()) }
     }
 
-    private fun applySubtitleStyle(fontSizeSp: Float, bgAlpha: Float) {
+    private fun applySubtitleStyle(scalePercent: Int, colorLabel: String, bgMode: String) {
         val sv = subtitleViewRef ?: return
-        val bgColor = Color.argb((bgAlpha * 255).roundToInt().coerceIn(0, 230), 0, 0, 0)
+        val fontSizeSp = 18f * (scalePercent.coerceIn(75, 200) / 100f)
+        val textColor = when (colorLabel) {
+            "Жёлтый" -> Color.rgb(255, 224, 102)
+            "Голубой" -> Color.rgb(92, 225, 230)
+            else -> Color.WHITE
+        }
+        val bgColor = when (bgMode) {
+            "Без фона" -> Color.TRANSPARENT
+            "Чёрный" -> Color.BLACK
+            else -> Color.argb(136, 0, 0, 0)
+        }
         sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
         sv.setStyle(
             CaptionStyleCompat(
-                Color.WHITE,
+                textColor,
                 bgColor,
                 Color.TRANSPARENT,
                 CaptionStyleCompat.EDGE_TYPE_OUTLINE,
@@ -783,8 +1124,15 @@ class PlayerActivity : ComponentActivity() {
         )
     }
 
-    private fun applyVideoZoom(scale: Float) {
+    private fun resolveResizeMode(label: String): Int = when (label) {
+        "Обрезать" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        "Растянуть" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+
+    private fun applyResizeModeAndZoom(resizeModeLabel: String, scale: Float) {
         val pv = playerViewRef ?: return
+        pv.resizeMode = resolveResizeMode(resizeModeLabel)
         pv.videoSurfaceView?.apply {
             scaleX = scale
             scaleY = scale
@@ -920,7 +1268,7 @@ class PlayerActivity : ComponentActivity() {
                 client.cleanupPlaybackSession(hashToClean)
             }
         }
-        runCatching { loudnessEnhancer?.release() }
+        releaseAudioEffects()
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()
@@ -940,6 +1288,89 @@ class PlayerActivity : ComponentActivity() {
             clean.endsWith(".ass") || clean.endsWith(".ssa") -> MimeTypes.TEXT_SSA
             else -> MimeTypes.TEXT_VTT
         }
+    }
+
+    private fun detectContainerFormat(url: String, videoFormat: Format?): String {
+        val containerMime = videoFormat?.containerMimeType.orEmpty().lowercase()
+        if (containerMime.contains("matroska")) return "MKV"
+        if (containerMime.contains("mp4")) return "MP4"
+        if (containerMime.contains("mpegurl")) return "HLS"
+        if (containerMime.contains("dash")) return "DASH"
+
+        val cleanUrl = url.substringBefore('?').lowercase()
+        return when {
+            cleanUrl.endsWith(".m3u8") -> "HLS"
+            cleanUrl.endsWith(".mpd") -> "DASH"
+            cleanUrl.endsWith(".mkv") -> "MKV"
+            cleanUrl.endsWith(".mp4") || cleanUrl.endsWith(".m4v") -> "MP4"
+            launchRequest.sourceType == DownloadSourceType.TORRENT.name -> "MKV"
+            else -> when (runCatching { Util.inferContentType(Uri.parse(url)) }.getOrNull()) {
+                C.CONTENT_TYPE_DASH -> "DASH"
+                C.CONTENT_TYPE_HLS -> "HLS"
+                else -> "MP4"
+            }
+        }
+    }
+
+    private fun detectDynamicRange(videoFormat: Format?): String {
+        if (videoFormat == null) return "SDR"
+        val mime = videoFormat.sampleMimeType.orEmpty().lowercase()
+        val codecs = videoFormat.codecs.orEmpty().lowercase()
+        if (mime == MimeTypes.VIDEO_DOLBY_VISION ||
+            codecs.startsWith("dvhe") ||
+            codecs.startsWith("dvav") ||
+            codecs.startsWith("dvh1") ||
+            codecs.startsWith("dva1")
+        ) {
+            return "Dolby Vision"
+        }
+        return when (videoFormat.colorInfo?.colorTransfer) {
+            C.COLOR_TRANSFER_ST2084 -> "HDR10"
+            C.COLOR_TRANSFER_HLG -> "HLG"
+            else -> "SDR"
+        }
+    }
+
+    private fun formatVideoCodecLabel(videoFormat: Format?): String {
+        if (videoFormat == null) return "—"
+        val mime = videoFormat.sampleMimeType.orEmpty().lowercase()
+        return when (mime) {
+            MimeTypes.VIDEO_DOLBY_VISION -> "Dolby Vision"
+            MimeTypes.VIDEO_H265 -> "HEVC (H.265)"
+            MimeTypes.VIDEO_H264 -> "AVC (H.264)"
+            MimeTypes.VIDEO_AV1 -> "AV1"
+            MimeTypes.VIDEO_VP9 -> "VP9"
+            else -> videoFormat.codecs?.takeIf { it.isNotBlank() } ?: mime.substringAfter('/').uppercase()
+        }
+    }
+
+    private fun formatAudioCodecLabel(audioFormat: Format?): String {
+        if (audioFormat == null) return "—"
+        val mime = audioFormat.sampleMimeType.orEmpty().lowercase()
+        return when (mime) {
+            MimeTypes.AUDIO_E_AC3_JOC -> "E-AC3 JOC (Atmos)"
+            MimeTypes.AUDIO_E_AC3 -> "E-AC3 (Dolby Digital+)"
+            MimeTypes.AUDIO_AC3 -> "AC3 (Dolby Digital)"
+            MimeTypes.AUDIO_AAC -> "AAC"
+            MimeTypes.AUDIO_OPUS -> "Opus"
+            MimeTypes.AUDIO_FLAC -> "FLAC"
+            MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD -> "DTS"
+            else -> audioFormat.codecs?.takeIf { it.isNotBlank() } ?: mime.substringAfter('/').uppercase()
+        }
+    }
+
+    private fun formatLanguageName(code: String): String = when (code.trim().lowercase()) {
+        "ru", "rus" -> "Русский"
+        "en", "eng" -> "Английский"
+        "uk", "ukr" -> "Украинский"
+        "ja", "jpn" -> "Японский"
+        "de", "deu", "ger" -> "Немецкий"
+        "fr", "fra", "fre" -> "Французский"
+        "es", "spa" -> "Испанский"
+        "it", "ita" -> "Итальянский"
+        "ko", "kor" -> "Корейский"
+        "zh", "zho", "chi" -> "Китайский"
+        else -> code.uppercase()
     }
 
     companion object {

@@ -15,6 +15,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.LinkedBlockingQueue
@@ -57,9 +59,10 @@ class MirrorSelector(
             .dispatcher(dispatcher)
             .dns(dnsResolver)
             .addInterceptor(CommonHeadersInterceptor())
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -97,6 +100,37 @@ class MirrorSelector(
 
     fun defaultApiBase(): String = "https://${activeCatalogHost()}/api/"
 
+    fun switchToNextMirror(failedHost: String? = null): String {
+        val failed = (failedHost ?: activeCatalogHost()).lowercase(Locale.ROOT)
+        val idx = CATALOG_MIRRORS.indexOfFirst { it.equals(failed, ignoreCase = true) }
+        val next = if (idx >= 0) {
+            CATALOG_MIRRORS[(idx + 1) % CATALOG_MIRRORS.size]
+        } else {
+            CATALOG_MIRRORS.first()
+        }
+        if (pinnedCatalogHost == null || pinnedCatalogHost.equals(failed, ignoreCase = true)) {
+            rememberCatalogHost(next)
+        }
+        return next
+    }
+
+    fun isResetOrTimeoutError(error: Throwable?): Boolean {
+        var cur = error
+        while (cur != null) {
+            if (cur is SocketTimeoutException || cur is InterruptedIOException) return true
+            val msg = cur.message.orEmpty()
+            if (msg.contains("stream was reset", ignoreCase = true) ||
+                msg.contains("CANCEL", ignoreCase = false) ||
+                msg.contains("timeout", ignoreCase = true) ||
+                msg.contains("timed out", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
     fun rewriteCatalogUrl(url: String): String {
         val parsed = url.toHttpUrlOrNull() ?: return url
         val lowerHost = parsed.host.lowercase(Locale.ROOT)
@@ -116,20 +150,13 @@ class MirrorSelector(
         }
 
         val pinned = pinnedCatalogHost
-        if (pinned != null) {
-            val pinnedReq = if (pinned.equals(host, ignoreCase = true)) request else {
-                request.newBuilder().url(request.url.newBuilder().host(pinned).build()).build()
-            }
-            return@Interceptor chain.proceed(pinnedReq)
-        }
-
-        val current = activeCatalogHost
+        val startHost = pinned ?: activeCatalogHost
         val order = buildList {
-            add(current)
-            CATALOG_MIRRORS.filterTo(this) { it != current }
+            add(startHost)
+            CATALOG_MIRRORS.filterTo(this) { !it.equals(startHost, ignoreCase = true) }
         }
 
-        if (isHedgeable(request)) {
+        if (pinned == null && isHedgeable(request)) {
             return@Interceptor hedgedCatalogRequest(chain, request, order)
         }
 
@@ -139,17 +166,13 @@ class MirrorSelector(
                 request.newBuilder().url(request.url.newBuilder().host(candidate).build()).build()
             }
             try {
-                val scopedChain = if (index < order.lastIndex) {
-                    chain.withConnectTimeout(
-                        minOf(chain.connectTimeoutMillis(), SPARE_CONNECT_TIMEOUT_MS),
-                        TimeUnit.MILLISECONDS
-                    )
-                } else {
-                    chain
-                }
+                val scopedChain = chain
+                    .withConnectTimeout(ATTEMPT_TIMEOUT_INT, TimeUnit.MILLISECONDS)
+                    .withReadTimeout(ATTEMPT_TIMEOUT_INT, TimeUnit.MILLISECONDS)
+                    .withWriteTimeout(ATTEMPT_TIMEOUT_INT, TimeUnit.MILLISECONDS)
                 val response = scopedChain.proceed(candidateReq)
                 if (response.code < 500 || isRetryAfterJson503(response) || index >= order.lastIndex) {
-                    if (response.code < 500) rememberCatalogHost(candidate)
+                    if (response.code < 500 && pinned == null) rememberCatalogHost(candidate)
                     return@Interceptor response
                 }
                 Log.w(TAG, "$candidate responded HTTP ${response.code}; trying next mirror")
@@ -158,6 +181,9 @@ class MirrorSelector(
                 if (chain.call().isCanceled()) throw e
                 lastError = e
                 Log.w(TAG, "$candidate failed (${e.message}); trying next mirror")
+                if (isResetOrTimeoutError(e) && index < order.lastIndex) {
+                    switchToNextMirror(candidate)
+                }
             }
         }
         throw lastError ?: IOException("All catalog mirrors unavailable")
@@ -209,6 +235,7 @@ class MirrorSelector(
         var completedCount = 0
         var fallbackServerError: Response? = null
         var fallbackMirror: String? = null
+        var winningMirror: String? = null
         var lastIoError: IOException? = null
 
         try {
@@ -239,6 +266,8 @@ class MirrorSelector(
                         } else if (completedCount < startedCount) {
                             continue
                         } else {
+                            winningMirror = mirror
+                            cleanupHedgeCalls(lock, queue, activeCalls, winner = mirror) { closed = true }
                             return response
                         }
                     }
@@ -246,15 +275,22 @@ class MirrorSelector(
                         rememberCatalogHost(mirror)
                     }
                     fallbackServerError?.close()
+                    winningMirror = mirror
                     cleanupHedgeCalls(lock, queue, activeCalls, winner = mirror) { closed = true }
                     return response
                 } else {
                     val ex = result.exceptionOrNull()
-                    lastIoError = ex as? IOException ?: IOException(ex)
+                    val ioEx = ex as? IOException ?: IOException(ex)
+                    lastIoError = ioEx
+                    Log.w(TAG, "Hedge mirror $mirror failed (${ioEx.message}); moving to next mirror")
+                    if (isResetOrTimeoutError(ioEx)) {
+                        switchToNextMirror(mirror)
+                    }
                     if (startedCount < order.size) {
                         launchNext()
                     } else if (completedCount >= startedCount) {
                         fallbackServerError?.let {
+                            winningMirror = fallbackMirror
                             cleanupHedgeCalls(lock, queue, activeCalls, winner = fallbackMirror) { closed = true }
                             return it
                         }
@@ -264,7 +300,7 @@ class MirrorSelector(
             }
             throw IOException("Canceled")
         } finally {
-            cleanupHedgeCalls(lock, queue, activeCalls, winner = null) { closed = true }
+            cleanupHedgeCalls(lock, queue, activeCalls, winner = winningMirror) { closed = true }
         }
     }
 
@@ -378,13 +414,14 @@ class MirrorSelector(
         private const val PREFS = "openstream_catalog_mirrors"
         private const val KEY_ACTIVE = "active_host"
         private const val KEY_RF_APPLIED = "rf_mirror_applied"
-        private const val HEDGE_DELAY_MS = 2500L
-        private const val HEDGE_POLL_MS = 200L
-        private const val SPARE_CONNECT_TIMEOUT_MS = 8000
+        private const val ATTEMPT_TIMEOUT_MS = 4000L
+        private const val ATTEMPT_TIMEOUT_INT = 4000
+        private const val HEDGE_DELAY_MS = 1800L
+        private const val HEDGE_POLL_MS = 150L
         private const val CONFIG_HOST_TTL_MS = 30 * 60 * 1000L
 
         const val RF_MIRROR = "spider6.site"
-        val CATALOG_MIRRORS = listOf("spider01.com", "spider3.online", "spider4.online", RF_MIRROR)
+        val CATALOG_MIRRORS = listOf("spider4.online", "spider01.com", "spider3.online", RF_MIRROR)
         val CONFIG_HOSTS = listOf("seena.tv", "seena.online", "seena67.online", "seena.day", "seena.su")
 
         private val RU_TIME_ZONES = setOf(

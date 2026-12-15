@@ -36,9 +36,27 @@ class TorrServeManager(
             client.baseUrl = TorrServeEngine.LOCAL_BASE_URL
             runCatching { TorrentKeepAliveService.start(context) }
             client.updateSettings(settings.torrBufferSizeMb, context)
+            return started
+        }
+        if (engine.status.value == TorrServeStatus.BinaryMissing) {
+            val nativeDir = context.applicationInfo.nativeLibraryDir ?: "nativeLibraryDir"
+            return Result.failure(
+                IllegalStateException(
+                    "Встроенный TorrServer (libtorrserver.so) не найден в $nativeDir. " +
+                        "Соберите APK с библиотекой arm64-v8a или включите внешний TorrServer в Настройках."
+                )
+            )
         }
         return started
     }
+
+    suspend fun ensureLocalAutoStartIfConfigured(): Result<String>? {
+        val settings = settingsDataStore.settingsFlow.first()
+        if (settings.useExternalTorrServer) return null
+        return ensureReadyWithSettings(settings)
+    }
+
+    fun isLocalBinaryPresent(): Boolean = engine.resolveNativeBinary() != null
 
     suspend fun stopLocal() {
         TorrentKeepAliveService.stop(context)

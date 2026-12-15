@@ -1,6 +1,7 @@
 package org.openstream.player.core.model
 
 import androidx.compose.runtime.Immutable
+import java.util.Locale
 
 enum class MediaType(val apiValue: String) {
     MOVIE("movie"),
@@ -169,8 +170,129 @@ data class StreamVoiceOption(
     val resolutions: List<Int> = emptyList(),
     val season: Int? = null,
     val episode: Int? = null,
-    val audioIndex: Int? = null
-)
+    val audioIndex: Int? = null,
+    val qualityPlaybackKeys: Map<Int, String> = emptyMap()
+) {
+    fun playbackKeyForQuality(qualityLabel: String?): String {
+        val h = StreamVoiceGrouping.parseQualityHeight(qualityLabel)
+        if (h != null) {
+            qualityPlaybackKeys[h]?.let { return it }
+        }
+        return playbackKey
+    }
+}
+
+object StreamVoiceGrouping {
+    private val KNOWN_QUALITIES = listOf(2160, 1440, 1080, 720, 480, 360)
+
+    fun canonicalBalancerName(rawProvider: String?, playbackKey: String = ""): String {
+        val norm = rawProvider?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val key = playbackKey.trim().lowercase(Locale.ROOT)
+        return when {
+            norm.contains("hdvb") || key.startsWith("hdvb|") || key.startsWith("hdvb:") -> "HDVB"
+            norm.contains("veo") || key.startsWith("veo:") -> "VeoVeo"
+            norm.contains("alloha") || key.startsWith("alloha|") -> "Alloha"
+            norm.contains("collaps") || key.startsWith("collaps|") -> "Collaps"
+            norm.contains("cdn") || norm.contains("vk") -> "CdnVideoHub"
+            rawProvider.isNullOrBlank() -> "CdnVideoHub"
+            else -> rawProvider.trim()
+        }
+    }
+
+    fun parseQualityHeight(raw: String?): Int? {
+        val lower = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (lower.isEmpty() || lower == "все" || lower == "all" || lower == "auto") return null
+        return when {
+            lower.contains("2160") || lower == "4k" || lower == "uhd" -> 2160
+            lower.contains("1440") || lower == "2k" || lower == "qhd" -> 1440
+            lower.contains("1080") || lower == "fullhd" || lower == "fhd" -> 1080
+            lower.contains("720") || lower == "hd" || lower == "high" -> 720
+            lower.contains("480") || lower == "sd" || lower == "medium" -> 480
+            lower.contains("360") || lower == "low" -> 360
+            else -> Regex("(\\d{3,4})p?").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
+    }
+
+    fun extractResolutions(voice: StreamVoiceOption): List<Int> {
+        val set = LinkedHashSet<Int>()
+        voice.resolutions.filter { it > 0 }.forEach { set.add(it) }
+        voice.qualityPlaybackKeys.keys.filter { it > 0 }.forEach { set.add(it) }
+        parseQualityHeight(voice.quality)?.let { set.add(it) }
+        return set.sortedDescending()
+    }
+
+    fun groupVoices(voices: List<StreamVoiceOption>): List<StreamVoiceOption> {
+        if (voices.isEmpty()) return emptyList()
+        val grouped = LinkedHashMap<Pair<String, String>, MutableList<StreamVoiceOption>>()
+        for (voice in voices) {
+            val balancer = canonicalBalancerName(voice.provider, voice.playbackKey)
+            val voiceName = voice.label.trim().ifBlank { "Озвучка" }
+            val key = voiceName.lowercase(Locale.ROOT) to balancer.lowercase(Locale.ROOT)
+            grouped.getOrPut(key) { mutableListOf() }.add(voice.copy(label = voiceName, provider = balancer))
+        }
+
+        return grouped.values.map { variants ->
+            val preferred = variants.firstOrNull { !it.isLocked } ?: variants.first()
+            val mergedResolutions = variants
+                .flatMap { extractResolutions(it) }
+                .distinct()
+                .sortedDescending()
+
+            val qualityMap = linkedMapOf<Int, String>()
+            // Prefer unlocked entries when mapping a quality height to its playback key.
+            val orderedVariants = variants.sortedBy { if (it.isLocked) 1 else 0 }
+            for (variant in orderedVariants) {
+                variant.qualityPlaybackKeys.forEach { (h, k) ->
+                    qualityMap.putIfAbsent(h, k)
+                }
+                val explicitHeight = parseQualityHeight(variant.quality)
+                if (explicitHeight != null) {
+                    qualityMap.putIfAbsent(explicitHeight, variant.playbackKey)
+                } else {
+                    variant.resolutions.filter { it > 0 }.forEach { h ->
+                        qualityMap.putIfAbsent(h, variant.playbackKey)
+                    }
+                }
+            }
+
+            val bestQualityText = preferred.quality?.takeIf { it.isNotBlank() }
+                ?: mergedResolutions.firstOrNull()?.let { "${it}p" }
+
+            preferred.copy(
+                resolutions = mergedResolutions,
+                quality = bestQualityText,
+                isLocked = variants.all { it.isLocked },
+                kpId = variants.firstNotNullOfOrNull { it.kpId },
+                season = preferred.season ?: variants.firstNotNullOfOrNull { it.season },
+                episode = preferred.episode ?: variants.firstNotNullOfOrNull { it.episode },
+                audioIndex = preferred.audioIndex ?: variants.firstNotNullOfOrNull { it.audioIndex },
+                qualityPlaybackKeys = qualityMap
+            )
+        }
+    }
+
+    fun uniqueVoiceCount(voices: List<StreamVoiceOption>): Int {
+        return groupVoices(voices)
+            .distinctBy { it.label.trim().lowercase(Locale.ROOT) }
+            .size
+    }
+
+    fun supportsQuality(voice: StreamVoiceOption, qualityLabel: String?): Boolean {
+        val target = parseQualityHeight(qualityLabel) ?: return true
+        val res = extractResolutions(voice)
+        if (res.isEmpty()) return true
+        return res.contains(target)
+    }
+
+    fun availableQualityLabels(voices: List<StreamVoiceOption>): List<String> {
+        val standard = listOf("1080p", "720p", "480p", "360p")
+        val present = voices.flatMap { extractResolutions(it) }.toSet()
+        val extra = present.filter { it !in KNOWN_QUALITIES || it > 1080 }
+            .sortedDescending()
+            .map { "${it}p" }
+        return (extra + standard).distinct()
+    }
+}
 
 @Immutable
 data class StreamEpisodeOption(
@@ -209,7 +331,10 @@ data class TorrentEntry(
     val voice: String? = null,
     val tracker: String? = null,
     val isScreen: Boolean = false,
-    val infoHash: String? = null
+    val infoHash: String? = null,
+    val publishedAt: String? = null,
+    val publishedTimestamp: Long = 0L,
+    val season: Int? = null
 )
 
 @Immutable

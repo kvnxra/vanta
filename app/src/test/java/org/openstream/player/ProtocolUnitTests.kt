@@ -15,17 +15,23 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import com.google.gson.JsonParser
 import org.junit.Test
 import org.openstream.player.core.model.DefaultSessionIdProvider
 import org.openstream.player.core.model.DeviceIdStrategy
 import org.openstream.player.core.model.StreamFallbackException
+import org.openstream.player.core.model.StreamVoiceGrouping
+import org.openstream.player.core.model.StreamVoiceOption
 import org.openstream.player.core.model.TorrentEntry
 import org.openstream.player.data.network.AllohaKeyParser
+import org.openstream.player.data.network.CompatJsonMapper
 import org.openstream.player.data.network.Ipv4OnlyDns
 import org.openstream.player.data.network.SimpleCache
 import org.openstream.player.data.repository.DirectTorrentAggregator
 import org.openstream.player.data.resolver.AllohaVeoResolver
 import org.openstream.player.data.resolver.CollapsResolver
+import org.openstream.player.player.PlayerTrackDeduplicator
+import org.openstream.player.player.PlayerTrackOption
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -331,5 +337,96 @@ class ProtocolUnitTests {
         assertTrue(movie.adSkips.size == 1)
         assertEquals(10500L, movie.adSkips.first().startMs)
         assertEquals(25000L, movie.adSkips.first().endMs)
+    }
+
+    @Test
+    fun streamVoiceGrouping_mergesByVoiceAndBalancerAndAllohaLocked() {
+        val raw = listOf(
+            StreamVoiceOption(
+                label = "СВ-Дубль",
+                playbackKey = "hdvb|tok1|1080",
+                provider = "hdvb",
+                quality = "1080p",
+                resolutions = listOf(1080)
+            ),
+            StreamVoiceOption(
+                label = "  СВ-Дубль ",
+                playbackKey = "hdvb|tok1|720",
+                provider = "HDVB",
+                quality = "720p",
+                resolutions = listOf(720, 480)
+            ),
+            StreamVoiceOption(
+                label = "СВ-Дубль",
+                playbackKey = "alloha|locked|tok_alloha|0|0|0",
+                provider = "Alloha",
+                quality = "1080p",
+                isLocked = true,
+                resolutions = listOf(1080, 720, 480, 360)
+            ),
+            StreamVoiceOption(
+                label = "Paramount Comedy",
+                playbackKey = "veo:42",
+                provider = "veoveo",
+                quality = "1080p",
+                resolutions = listOf(1080, 720)
+            )
+        )
+
+        val grouped = StreamVoiceGrouping.groupVoices(raw)
+        assertEquals(3, grouped.size)
+
+        val hdvbGroup = grouped.first { it.provider == "HDVB" && it.label == "СВ-Дубль" }
+        assertEquals(listOf(1080, 720, 480), hdvbGroup.resolutions)
+        assertEquals("hdvb|tok1|1080", hdvbGroup.playbackKeyForQuality("1080p"))
+        assertEquals("hdvb|tok1|720", hdvbGroup.playbackKeyForQuality("720p"))
+
+        val allohaGroup = grouped.first { it.provider == "Alloha" && it.label == "СВ-Дубль" }
+        assertTrue(allohaGroup.isLocked)
+        assertEquals(listOf(1080, 720, 480, 360), allohaGroup.resolutions)
+        assertEquals("alloha|locked|tok_alloha|0|0|0", allohaGroup.playbackKeyForQuality("1080p"))
+
+        val veoGroup = grouped.first { it.provider == "VeoVeo" }
+        assertEquals("Paramount Comedy", veoGroup.label)
+
+        // Verify CompatJsonMapper.parseAllohaCatalog preserves alloha|locked| keys
+        val allohaJson = """
+            {
+              "locked": true,
+              "stream_lists_alloha": {
+                "movieVoices": [
+                  {
+                    "label": "LostFilm",
+                    "playbackKey": "alloha|locked|abc123|0|0|0",
+                    "resolutions": [1080, 720]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsedAlloha = CompatJsonMapper.parseAllohaCatalog(JsonParser.parseString(allohaJson))
+        assertEquals(1, parsedAlloha.voices.size)
+        assertEquals("Alloha", parsedAlloha.voices.first().provider)
+        assertTrue(parsedAlloha.voices.first().isLocked)
+        assertEquals("alloha|locked|abc123|0|0|0", parsedAlloha.voices.first().playbackKey)
+    }
+
+    @Test
+    fun playerTrackDeduplicator_removesDuplicateAudioTracksByLabelAndLanguage() {
+        val rawTracks = listOf(
+            PlayerTrackOption(id = "a1", groupIndex = 0, trackIndex = 0, label = "Paramount comedy", isSelected = false, language = "ru"),
+            PlayerTrackOption(id = "a2", groupIndex = 0, trackIndex = 1, label = "Paramount comedy", isSelected = false, language = "ru"),
+            PlayerTrackOption(id = "a3", groupIndex = 0, trackIndex = 2, label = "MTV", isSelected = false, language = "ru"),
+            PlayerTrackOption(id = "a4", groupIndex = 0, trackIndex = 3, label = "  MTV ", isSelected = true, language = "RU"),
+            PlayerTrackOption(id = "a5", groupIndex = 0, trackIndex = 4, label = "Paramount comedy", isSelected = false, language = "en")
+        )
+
+        val deduped = PlayerTrackDeduplicator.deduplicateAudioTracks(rawTracks)
+        assertEquals(3, deduped.size)
+        assertEquals("Paramount comedy", deduped[0].label)
+        assertEquals("ru", deduped[0].language)
+        assertEquals("MTV", deduped[1].label)
+        assertTrue(deduped[1].isSelected)
+        assertEquals("en", deduped[2].language)
     }
 }

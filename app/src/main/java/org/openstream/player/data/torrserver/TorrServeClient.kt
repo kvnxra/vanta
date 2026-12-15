@@ -25,7 +25,13 @@ data class TorrentStat(
     val hash: String,
     val title: String,
     val torrentSize: Long,
-    val files: List<TorrFileStat>
+    val files: List<TorrFileStat>,
+    val activePeers: Int = 0,
+    val totalPeers: Int = 0,
+    val preloadedBytes: Long = 0L,
+    val preloadSize: Long = 0L,
+    val loadedSize: Long = 0L,
+    val downloadSpeed: Long = 0L
 )
 
 data class TorrCacheState(
@@ -133,7 +139,13 @@ class TorrServeClient(
                     hash = obj.optString("hash"),
                     title = obj.optString("title"),
                     torrentSize = obj.optLong("torrent_size", 0L),
-                    files = withoutBluRayClips(files)
+                    files = withoutBluRayClips(files),
+                    activePeers = obj.optInt("active_peers", 0),
+                    totalPeers = obj.optInt("total_peers", 0),
+                    preloadedBytes = obj.optLong("preloaded_bytes", 0L),
+                    preloadSize = obj.optLong("preload_size", 0L),
+                    loadedSize = obj.optLong("loaded_size", 0L),
+                    downloadSpeed = obj.optLong("download_speed", 0L)
                 )
             }
         }

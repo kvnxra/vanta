@@ -2,6 +2,8 @@ package org.openstream.player.ui.screens.catalog
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,8 +18,17 @@ import org.openstream.player.core.model.CatalogItem
 import org.openstream.player.core.model.CatalogMetadata
 import org.openstream.player.core.model.CatalogSection
 import org.openstream.player.data.local.SettingsDataStore
+import org.openstream.player.data.network.DohMode
+import org.openstream.player.data.repository.CatalogSourceMode
 import org.openstream.player.data.repository.CompatMediaRepository
 import org.openstream.player.data.repository.MediaRepository
+
+private data class CatalogReloadTrigger(
+    val ageMin: Int?,
+    val sourceMode: CatalogSourceMode,
+    val preferredMirror: String?,
+    val dohMode: DohMode
+)
 
 data class CatalogUiState(
     val sections: List<CatalogSection> = emptyList(),
@@ -47,25 +58,45 @@ class CatalogViewModel(
     private val _effects = Channel<CatalogEffect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()
 
+    private var loadJob: Job? = null
+    private var lastNetworkConfig: Pair<String?, DohMode>? = null
+
     init {
         viewModelScope.launch {
             settingsDataStore.settingsFlow
-                .map { it.ageMinFilter to it.catalogSourceMode }
+                .map {
+                    CatalogReloadTrigger(
+                        ageMin = it.ageMinFilter,
+                        sourceMode = it.catalogSourceMode,
+                        preferredMirror = it.preferredMirror,
+                        dohMode = it.dohMode
+                    )
+                }
                 .distinctUntilChanged()
-                .collect { (ageMin, _) ->
-                    _uiState.update { it.copy(filter = it.filter.copy(ageMin = ageMin)) }
+                .collect { trigger ->
+                    val nextNetwork = trigger.preferredMirror to trigger.dohMode
+                    val networkChanged = lastNetworkConfig != null && lastNetworkConfig != nextNetwork
+                    lastNetworkConfig = nextNetwork
+                    compatRepository.applyNetworkSettings(
+                        preferredMirror = trigger.preferredMirror,
+                        dohMode = trigger.dohMode,
+                        clearCatalogCache = networkChanged
+                    )
+                    _uiState.update { it.copy(filter = it.filter.copy(ageMin = trigger.ageMin)) }
                     loadInitial()
                 }
         }
     }
 
     fun loadInitial() {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             val sectionsResult = repository.getCatalogs()
             val metadata = repository.getCatalogMetadata().getOrDefault(CatalogMetadata())
 
             val sections = sectionsResult.getOrElse { err ->
+                if (err is CancellationException) throw err
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -150,6 +181,7 @@ class CatalogViewModel(
                 }
             },
             onFailure = { err ->
+                if (err is CancellationException) throw err
                 _uiState.update {
                     it.copy(
                         isLoading = false,

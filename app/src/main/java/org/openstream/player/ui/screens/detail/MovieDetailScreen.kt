@@ -47,7 +47,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -78,6 +78,7 @@ import org.openstream.player.core.designsystem.LocalOpenStreamColors
 import org.openstream.player.player.PlayerActivity
 import org.openstream.player.ui.components.EpisodeList
 import org.openstream.player.ui.components.PosterCard
+import org.openstream.player.ui.components.SourcePickerSheet
 import org.openstream.player.ui.components.SourceSelector
 import org.openstream.player.ui.components.TorrentList
 
@@ -338,13 +339,10 @@ fun MovieDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val primaryVoice = state.sources.voices.firstOrNull { !it.isLocked }
-                                ?: state.sources.voices.firstOrNull()
-                                ?: state.sources.seasons.firstOrNull()?.episodes?.firstOrNull()?.voices?.let { list ->
-                                    list.firstOrNull { !it.isLocked } ?: list.firstOrNull()
-                                }
-                            if (primaryVoice != null) {
-                                Button(onClick = { viewModel.playVoice(primaryVoice) }) {
+                            val hasAnyPlayableSource = state.sources.voices.isNotEmpty() ||
+                                state.sources.seasons.any { s -> s.episodes.any { it.voices.isNotEmpty() } }
+                            if (hasAnyPlayableSource) {
+                                Button(onClick = viewModel::openMovieSourcePicker) {
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
                                     Text("Смотреть")
@@ -379,16 +377,26 @@ fun MovieDetailScreen(
                     }
 
                     // Sources / Episodes / Torrents Tabs
+                    val hasEpisodeVoices = state.sources.seasons.any { s -> s.episodes.any { it.voices.isNotEmpty() } }
+                    val hideRootVoicesTab = isSeries && state.sources.voices.isEmpty() && hasEpisodeVoices
                     val tabs = buildList {
                         if (isSeries) add("Серии (${state.sources.seasons.sumOf { it.episodes.size }})")
-                        add("Озвучки (${state.sources.voices.size})")
+                        if (!hideRootVoicesTab) add("Озвучки (${state.sources.voices.size})")
                         add("Торренты (${state.torrents.size})")
                     }
                     val safeTabIdx = selectedTab.coerceIn(0, tabs.lastIndex)
+                    val currentLabel = tabs[safeTabIdx]
 
-                    PrimaryTabRow(
+                    LaunchedEffect(currentLabel) {
+                        if (currentLabel.startsWith("Торренты")) {
+                            viewModel.onTorrentsTabOpened()
+                        }
+                    }
+
+                    PrimaryScrollableTabRow(
                         selectedTabIndex = safeTabIdx,
-                        containerColor = MaterialTheme.colorScheme.background
+                        containerColor = MaterialTheme.colorScheme.background,
+                        edgePadding = 16.dp
                     ) {
                         tabs.forEachIndexed { idx, title ->
                             Tab(
@@ -400,7 +408,6 @@ fun MovieDetailScreen(
                     }
 
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        val currentLabel = tabs[safeTabIdx]
                         when {
                             currentLabel.startsWith("Серии") -> {
                                 EpisodeList(
@@ -409,7 +416,8 @@ fun MovieDetailScreen(
                                     watchedKeys = state.watchedEpisodeKeys,
                                     episodeProgressRatios = state.episodeProgressRatios,
                                     onSelectSeason = viewModel::selectSeason,
-                                    onPlayEpisode = viewModel::playEpisode,
+                                    onPlayEpisode = viewModel::openEpisodeSourcePicker,
+                                    onContinueEpisode = viewModel::continueEpisode,
                                     onDownloadEpisode = viewModel::downloadEpisode
                                 )
                             }
@@ -418,8 +426,11 @@ fun MovieDetailScreen(
                                     voices = state.sources.voices,
                                     hasTorrents = state.torrents.isNotEmpty(),
                                     errorNotice = state.streamErrorNotice,
-                                    onPlayVoice = viewModel::playVoice,
-                                    onDownloadVoice = viewModel::downloadVoice,
+                                    selectedQuality = state.preferredQuality,
+                                    lastPlayedVoiceKey = state.lastRootVoiceKey,
+                                    onSelectQuality = viewModel::selectPreferredQuality,
+                                    onPlayVoice = { voice -> viewModel.playVoice(voice) },
+                                    onDownloadVoice = { voice -> viewModel.downloadVoice(voice) },
                                     onRetryWithNewSessionId = viewModel::retryWithNewDeviceId,
                                     onSwitchToTorrents = {
                                         val torrIdx = tabs.indexOfFirst { it.startsWith("Торренты") }
@@ -433,7 +444,14 @@ fun MovieDetailScreen(
                                     hideScreenOnly = state.hideScreenOnly,
                                     onToggleHideScreenOnly = viewModel::toggleHideScreenOnly,
                                     onPlayTorrent = viewModel::playTorrent,
-                                    onDownloadTorrent = viewModel::downloadTorrent
+                                    onDownloadTorrent = viewModel::downloadTorrent,
+                                    searchQuery = state.torrentSearchQuery,
+                                    onSearchQueryChange = viewModel::onTorrentSearchQueryChange,
+                                    onSearchSubmit = { q -> viewModel.searchTorrents(q) },
+                                    isSearching = state.isSearchingTorrents,
+                                    launchedTorrentKeys = state.launchedTorrentKeys,
+                                    lastTorrentKey = state.lastTorrentKey,
+                                    torrServerWarning = state.torrServerWarning
                                 )
                             }
                         }
@@ -563,6 +581,32 @@ fun MovieDetailScreen(
                     Text("Закрыть")
                 }
             }
+        )
+    }
+
+    state.activeSourcePicker?.let { picker ->
+        val pickerTabLabels = buildList {
+            if (isSeries) add("Серии")
+            if (!(isSeries && state.sources.voices.isEmpty())) add("Озвучки")
+            add("Торренты")
+        }
+        SourcePickerSheet(
+            headerTitle = picker.headerTitle,
+            subtitle = picker.subtitle,
+            voices = picker.voices,
+            selectedQuality = state.preferredQuality,
+            lastPlayedVoiceKey = picker.lastPlayedVoiceKey,
+            hasTorrents = state.torrents.isNotEmpty(),
+            errorNotice = state.streamErrorNotice,
+            onSelectQuality = viewModel::selectPreferredQuality,
+            onPlayVoice = { voice, quality -> viewModel.playVoice(voice, quality) },
+            onDownloadVoice = { voice, quality -> viewModel.downloadVoice(voice, quality) },
+            onRetryWithNewSessionId = viewModel::retryWithNewDeviceId,
+            onSwitchToTorrents = {
+                val torrIdx = pickerTabLabels.indexOfLast { it == "Торренты" }
+                if (torrIdx >= 0) selectedTab = torrIdx
+            },
+            onDismiss = viewModel::dismissSourcePicker
         )
     }
 }

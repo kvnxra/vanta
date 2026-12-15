@@ -13,6 +13,8 @@ import org.openstream.player.core.model.TorrentEntry
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.StringReader
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
@@ -191,6 +193,12 @@ class DirectTorrentAggregator(
             val explicitHash = obj.str("hash", "infoHash", "info_hash")
             val isScreen = obj.boolVal("is_screen", "isScreen", "camrip", "screen") == true ||
                 CAM_TS_REGEX.containsMatchIn("$title $videotype ${quality.orEmpty()}")
+            val tsRaw = obj.longVal("date_ts", "dateTs", "createTimeTs") ?: 0L
+            val tsMs = if (tsRaw in 1L..9_999_999_999L) tsRaw * 1000L else tsRaw
+            val rawDate = obj.str("date", "createTime", "published_at")
+            val publishedTs = if (tsMs > 0L) tsMs else parseDateToMillis(rawDate)
+            val publishedAt = formatDate(rawDate, publishedTs)
+            val seasonNum = obj.intVal("season") ?: inferSeasonFromTitle(title)
 
             val entry = TorrentEntry(
                 title = title,
@@ -203,7 +211,10 @@ class DirectTorrentAggregator(
                 voice = voice,
                 tracker = tracker,
                 isScreen = isScreen,
-                infoHash = explicitHash
+                infoHash = explicitHash,
+                publishedAt = publishedAt,
+                publishedTimestamp = publishedTs,
+                season = seasonNum
             )
             extractInfoHash(entry)?.let { entry.copy(infoHash = it) } ?: entry
         }
@@ -264,6 +275,8 @@ class DirectTorrentAggregator(
             val finalUrl = magnet ?: link
             if (title.isBlank() || finalUrl.isBlank()) continue
             if (tracker.isNullOrBlank()) tracker = "Torznab"
+            val pubDate = firstChildText(item, "pubDate")?.trim()
+            val pubTs = parseDateToMillis(pubDate)
 
             val entry = TorrentEntry(
                 title = title,
@@ -275,7 +288,10 @@ class DirectTorrentAggregator(
                 quality = inferQualityFromTitle(title),
                 tracker = tracker,
                 isScreen = CAM_TS_REGEX.containsMatchIn(title),
-                infoHash = infoHash
+                infoHash = infoHash,
+                publishedAt = formatDate(pubDate, pubTs),
+                publishedTimestamp = pubTs,
+                season = inferSeasonFromTitle(title)
             )
             result.add(extractInfoHash(entry)?.let { entry.copy(infoHash = it) } ?: entry)
         }
@@ -291,7 +307,10 @@ class DirectTorrentAggregator(
             sizeBytes = if (primary.sizeBytes > 0L) primary.sizeBytes else secondary.sizeBytes,
             sizeText = primary.sizeText.ifBlank { secondary.sizeText },
             tracker = primary.tracker ?: secondary.tracker,
-            infoHash = primary.infoHash ?: secondary.infoHash
+            infoHash = primary.infoHash ?: secondary.infoHash,
+            publishedAt = primary.publishedAt ?: secondary.publishedAt,
+            publishedTimestamp = if (primary.publishedTimestamp > 0L) primary.publishedTimestamp else secondary.publishedTimestamp,
+            season = primary.season ?: secondary.season
         )
     }
 
@@ -397,6 +416,36 @@ class DirectTorrentAggregator(
                 lower.contains("480") -> "480p"
                 else -> null
             }
+        }
+
+        fun inferSeasonFromTitle(title: String): Int? {
+            val m = Regex("(?:season|сезон|sezon|\\bs)\\s*[._-]?\\s*(\\d{1,2})\\b", RegexOption.IGNORE_CASE).find(title)
+                ?: Regex("\\b(\\d{1,2})\\s*[._-]?\\s*(?:season|сезон|sezon)", RegexOption.IGNORE_CASE).find(title)
+            return m?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..99 }
+        }
+
+        fun parseDateToMillis(raw: String?): Long {
+            val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return 0L
+            val patterns = listOf(
+                "dd.MM.yyyy",
+                "yyyy-MM-dd'T'HH:mm:ss",
+                "yyyy-MM-dd HH:mm:ss",
+                "yyyy-MM-dd",
+                "EEE, dd MMM yyyy HH:mm:ss Z"
+            )
+            for (pattern in patterns) {
+                val parsed = runCatching { SimpleDateFormat(pattern, Locale.US).parse(clean)?.time }.getOrNull()
+                if (parsed != null && parsed > 0L) return parsed
+            }
+            return 0L
+        }
+
+        fun formatDate(raw: String?, tsMs: Long): String? {
+            val fmt = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
+            if (tsMs > 0L) return fmt.format(Date(tsMs))
+            val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            val parsed = parseDateToMillis(clean)
+            return if (parsed > 0L) fmt.format(Date(parsed)) else clean
         }
 
         fun extractInfoHash(entry: TorrentEntry): String? {

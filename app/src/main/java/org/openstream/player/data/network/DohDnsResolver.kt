@@ -12,6 +12,7 @@ import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
@@ -52,11 +53,15 @@ class DohDnsResolver(context: Context? = null) : Dns {
         Thread(runnable, "DohDns-sys").apply { isDaemon = true }
     }
 
+    private val dohRacePool = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "DohDns-race").apply { isDaemon = true }
+    }
+
     private val dohClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .callTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -244,17 +249,54 @@ class DohDnsResolver(context: Context? = null) : Dns {
             DohMode.GOOGLE -> listOf(googleDoh, cloudflareDoh, yandexDoh)
             DohMode.CLOUDFLARE -> listOf(cloudflareDoh, googleDoh, yandexDoh)
             DohMode.YANDEX -> listOf(yandexDoh, cloudflareDoh, googleDoh)
-            DohMode.AUTO_RACE -> listOf(googleDoh, cloudflareDoh, yandexDoh)
+            DohMode.AUTO_RACE -> return raceDoh(host, listOf(googleDoh, cloudflareDoh, yandexDoh))
             DohMode.SYSTEM_ONLY -> emptyList()
         }
 
         for (resolver in orderedResolvers) {
-            val ips = runCatching { resolver.lookup(host) }.getOrNull()
+            val future = dohRacePool.submit(Callable { resolver.lookup(host) })
+            val ips = try {
+                future.get(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                future.cancel(true)
+                null
+            }
             if (!ips.isNullOrEmpty()) {
                 return ips
             }
         }
         Log.w(TAG, "$host not resolved via DoH")
+        return emptyList()
+    }
+
+    private fun raceDoh(host: String, resolvers: List<DnsOverHttps>): List<InetAddress> {
+        val completion = ExecutorCompletionService<List<InetAddress>>(dohRacePool)
+        val futures = resolvers.map { resolver ->
+            completion.submit {
+                runCatching { resolver.lookup(host) }.getOrDefault(emptyList())
+            }
+        }
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ATTEMPT_TIMEOUT_MS)
+        var winnerFuture: Future<List<InetAddress>>? = null
+        try {
+            repeat(futures.size) {
+                val remainingNs = deadlineNs - System.nanoTime()
+                if (remainingNs <= 0L) return@repeat
+                val done = completion.poll(remainingNs, TimeUnit.NANOSECONDS) ?: return@repeat
+                val ips = runCatching { done.get() }.getOrNull()
+                if (!ips.isNullOrEmpty()) {
+                    winnerFuture = done
+                    return ips
+                }
+            }
+        } finally {
+            futures.forEach { f ->
+                if (f !== winnerFuture && !f.isDone) {
+                    f.cancel(true)
+                }
+            }
+        }
+        Log.w(TAG, "$host not resolved via DoH race")
         return emptyList()
     }
 
@@ -331,12 +373,13 @@ class DohDnsResolver(context: Context? = null) : Dns {
     companion object {
         private const val TAG = "DohDnsResolver"
         private const val PREFS = "openstream_doh_dns"
+        private const val ATTEMPT_TIMEOUT_MS = 4000L
         private const val SYSTEM_WAIT_MS = 4000L
         private const val SYSTEM_WAIT_WITH_CACHE_MS = 1500L
         private val SYSTEM_FAIL_TTL_MS = TimeUnit.MINUTES.toMillis(5)
         private val IP_LITERAL = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
-        val CATALOG_HOSTS = listOf("spider01.com", "spider3.online", "spider4.online", "spider6.site")
+        val CATALOG_HOSTS = listOf("spider4.online", "spider01.com", "spider3.online", "spider6.site")
         val CONFIG_HOSTS = listOf("seena.tv", "seena.online", "seena67.online", "seena.day", "seena.su")
         private val OUR_HOSTS = (CATALOG_HOSTS + CONFIG_HOSTS + listOf("seenatech.online"))
             .map { it.lowercase(Locale.ROOT) }
