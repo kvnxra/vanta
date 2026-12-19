@@ -228,7 +228,7 @@ private fun EpisodeCard(
             add(formatVoicesCount(uniqueVoicesCount))
             if (isWatched) {
                 add("Просмотрено")
-            } else if (inProgress && progress != null) {
+            } else if (inProgress) {
                 add("Просмотрено ${(progress * 100).toInt()}%")
             }
         }.joinToString(" · ")

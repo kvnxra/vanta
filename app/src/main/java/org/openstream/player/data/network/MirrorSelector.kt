@@ -332,12 +332,12 @@ class MirrorSelector(
                     if (response.code < 500 && pinned == null) rememberCatalogHost(candidate)
                     return@Interceptor response
                 }
-                Log.w(TAG, "$candidate responded HTTP ${response.code}; trying next mirror")
+                logWarn("$candidate responded HTTP ${response.code}; trying next mirror")
                 response.close()
             } catch (e: IOException) {
                 if (chain.call().isCanceled()) throw e
                 lastError = e
-                Log.w(TAG, "$candidate failed (${e.message}); trying next mirror")
+                logWarn("$candidate failed (${e.message}); trying next mirror")
                 if (isResetOrTimeoutError(e) && index < order.lastIndex) {
                     switchToNextMirror(candidate)
                 }
@@ -413,7 +413,7 @@ class MirrorSelector(
                 val response = result.getOrNull()
                 if (response != null) {
                     if (response.code >= 500 && !isRetryAfterJson503(response)) {
-                        Log.w(TAG, "Hedge mirror $mirror returned ${response.code}")
+                        logWarn("Hedge mirror $mirror returned ${response.code}")
                         fallbackServerError?.close()
                         fallbackServerError = response
                         fallbackMirror = mirror
@@ -439,7 +439,7 @@ class MirrorSelector(
                     val ex = result.exceptionOrNull()
                     val ioEx = ex as? IOException ?: IOException(ex)
                     lastIoError = ioEx
-                    Log.w(TAG, "Hedge mirror $mirror failed (${ioEx.message}); moving to next mirror")
+                    logWarn("Hedge mirror $mirror failed (${ioEx.message}); moving to next mirror")
                     if (isResetOrTimeoutError(ioEx)) {
                         switchToNextMirror(mirror)
                     }
@@ -739,7 +739,15 @@ class MirrorSelector(
         appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()
             ?.putString(KEY_ACTIVE, host)
             ?.apply()
-        Log.i(TAG, "Active catalog mirror: $host")
+        logInfo("Active catalog mirror: $host")
+    }
+
+    private fun logInfo(message: String) {
+        runCatching { Log.i(TAG, message) }
+    }
+
+    private fun logWarn(message: String) {
+        runCatching { Log.w(TAG, message) }
     }
 
     private fun isRussia(): Boolean {
