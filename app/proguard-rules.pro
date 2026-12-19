@@ -15,6 +15,9 @@
 -keep class org.openstream.player.data.local.BackupImportSummary { *; }
 -keep class org.openstream.player.data.local.*Entity { *; }
 -keep class org.openstream.player.data.local.backup.** { *; }
+-keep class org.openstream.player.data.local.HomeSectionId { *; }
+-keep class org.openstream.player.data.local.HomeSectionConfig { *; }
+-keep class org.openstream.player.data.local.HomeSectionConfigCodec { *; }
 
 -dontwarn okhttp3.**
 -dontwarn retrofit2.**

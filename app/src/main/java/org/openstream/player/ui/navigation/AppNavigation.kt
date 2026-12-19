@@ -69,6 +69,7 @@ import org.openstream.player.ui.screens.library.LibraryScreen
 import org.openstream.player.ui.screens.library.LibraryViewModel
 import org.openstream.player.ui.screens.search.SearchScreen
 import org.openstream.player.ui.screens.search.SearchViewModel
+import org.openstream.player.ui.screens.settings.HomeSettingsScreen
 import org.openstream.player.ui.screens.settings.SettingsScreen
 import org.openstream.player.ui.screens.settings.SettingsViewModel
 
@@ -83,6 +84,9 @@ data object LibraryRoute
 
 @Serializable
 data object SettingsRoute
+
+@Serializable
+data object HomeSettingsRoute
 
 @Serializable
 data class MovieDetailRoute(
@@ -269,7 +273,8 @@ fun AppNavigationHost(
                                         navController.navigate(MovieDetailRoute(movieId, mediaType))
                                     },
                                     onOpenSearch = { navigateTopLevel(SearchRoute) },
-                                    onOpenLibrary = { navigateTopLevel(LibraryRoute) }
+                                    onOpenLibrary = { navigateTopLevel(LibraryRoute) },
+                                    onOpenHomeSettings = { navController.navigate(HomeSettingsRoute) }
                                 )
                             }
 
@@ -304,6 +309,14 @@ fun AppNavigationHost(
                                     onOpenSourceInspector = {
                                         navController.navigate(SourceInspectorRoute())
                                     }
+                                )
+                            }
+
+                            composable<HomeSettingsRoute> {
+                                val vm: SettingsViewModel = viewModel(factory = AppViewModelFactory(container))
+                                HomeSettingsScreen(
+                                    viewModel = vm,
+                                    onBack = { navController.popBackStack() }
                                 )
                             }
 

@@ -23,10 +23,14 @@ import org.openstream.player.core.designsystem.WindowWidthClass
 import org.openstream.player.core.model.DefaultSessionIdProvider
 import org.openstream.player.data.local.DownloadStatus
 import org.openstream.player.data.local.EpisodeWatchEntity
+import org.openstream.player.data.local.HomeSectionConfigCodec
+import org.openstream.player.data.local.HomeSectionId
 import org.openstream.player.data.local.WatchProgressEntity
 import org.openstream.player.data.offline.OfflineDownloader
 import org.openstream.player.data.torrserver.TorrFileStat
 import org.openstream.player.data.torrserver.TorrServeClient
+import org.openstream.player.core.model.CatalogSection
+import org.openstream.player.ui.screens.catalog.CatalogViewModel
 import org.openstream.player.ui.screens.library.DownloadStatusFilter
 import org.openstream.player.ui.screens.library.LibraryMediaFilter
 import org.openstream.player.ui.screens.library.LibraryViewModel
@@ -548,5 +552,79 @@ class ProtocolUnitTests {
         val (plainLink, plainFileId) = OfflineDownloader.parseTorrentPlaybackKey(magnet)
         assertEquals(magnet, plainLink)
         assertNull(plainFileId)
+    }
+
+    @Test
+    fun homeSectionConfig_serializesTogglesReordersAndHandlesCorruptJson() {
+        val defaults = HomeSectionConfigCodec.defaultList()
+        assertEquals(
+            listOf(
+                HomeSectionId.CONTINUE_WATCHING,
+                HomeSectionId.RECOMMENDATIONS,
+                HomeSectionId.TRENDING,
+                HomeSectionId.MOVIES,
+                HomeSectionId.SERIES,
+                HomeSectionId.CARTOONS,
+                HomeSectionId.ANIME,
+                HomeSectionId.TOP_RATED
+            ),
+            defaults.map { it.id }
+        )
+
+        val toggled = HomeSectionConfigCodec.toggleEnabled(defaults, HomeSectionId.ANIME, false)
+        assertFalse(toggled.first { it.id == HomeSectionId.ANIME }.enabled)
+
+        val movedUp = HomeSectionConfigCodec.moveUp(toggled, HomeSectionId.TRENDING)
+        assertEquals(HomeSectionId.TRENDING, movedUp[1].id)
+        assertEquals(HomeSectionId.RECOMMENDATIONS, movedUp[2].id)
+
+        val movedDown = HomeSectionConfigCodec.moveDown(movedUp, HomeSectionId.CONTINUE_WATCHING)
+        assertEquals(HomeSectionId.TRENDING, movedDown[0].id)
+        assertEquals(HomeSectionId.CONTINUE_WATCHING, movedDown[1].id)
+        assertEquals((0 until HomeSectionId.entries.size).toList(), movedDown.map { it.order })
+
+        val encoded = HomeSectionConfigCodec.encode(movedDown)
+        val decoded = HomeSectionConfigCodec.decode(encoded)
+        assertEquals(movedDown, decoded)
+
+        // Corrupt JSON falls back to defaults
+        assertEquals(defaults, HomeSectionConfigCodec.decode("{not-valid-json"))
+        assertEquals(defaults, HomeSectionConfigCodec.decode("[]"))
+
+        // Partial JSON appends missing sections at the end as enabled
+        val partialJson = """[{"id":"anime","enabled":false,"order":0},{"id":"movies","enabled":true,"order":1}]"""
+        val merged = HomeSectionConfigCodec.decode(partialJson)
+        assertEquals(HomeSectionId.entries.size, merged.size)
+        assertEquals(HomeSectionId.ANIME, merged[0].id)
+        assertFalse(merged[0].enabled)
+        assertEquals(HomeSectionId.MOVIES, merged[1].id)
+        assertTrue(merged[2].enabled)
+        assertEquals((0 until HomeSectionId.entries.size).toList(), merged.map { it.order })
+
+        // Case-insensitive slug/title mapping
+        assertTrue(
+            CatalogViewModel.matchesHomeSection(
+                CatalogSection(id = "Top_Anime", title = "Аниме", mediaType = "anime"),
+                HomeSectionId.ANIME
+            )
+        )
+        assertTrue(
+            CatalogViewModel.matchesHomeSection(
+                CatalogSection(id = "pop", title = "Популярное", mediaType = "all"),
+                HomeSectionId.TRENDING
+            )
+        )
+        assertTrue(
+            CatalogViewModel.matchesHomeSection(
+                CatalogSection(id = "best_rating", title = "Лучшие", mediaType = "all"),
+                HomeSectionId.TOP_RATED
+            )
+        )
+        assertFalse(
+            CatalogViewModel.matchesHomeSection(
+                CatalogSection(id = "cartoons", title = "Мультфильмы", mediaType = "cartoon"),
+                HomeSectionId.MOVIES
+            )
+        )
     }
 }

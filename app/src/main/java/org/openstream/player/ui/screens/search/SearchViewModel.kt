@@ -20,16 +20,10 @@ import org.openstream.player.core.model.CatalogItem
 import org.openstream.player.core.model.CatalogMetadata
 import org.openstream.player.core.model.MediaType
 import org.openstream.player.core.model.PersonCreditBrief
-import org.openstream.player.core.model.TorrentEntry
-import org.openstream.player.data.local.DownloadSourceType
 import org.openstream.player.data.local.LibraryDao
 import org.openstream.player.data.local.SearchHistoryEntity
 import org.openstream.player.data.local.SettingsDataStore
-import org.openstream.player.data.offline.OfflineDownloader
-import org.openstream.player.data.repository.DirectTorrentAggregator
 import org.openstream.player.data.repository.MediaRepository
-import org.openstream.player.data.torrserver.TorrServeManager
-import org.openstream.player.player.PlayerLaunchRequest
 
 @Immutable
 data class SearchUiState(
@@ -40,11 +34,9 @@ data class SearchUiState(
     val rawMovies: List<CatalogItem> = emptyList(),
     val movies: List<CatalogItem> = emptyList(),
     val persons: List<PersonCreditBrief> = emptyList(),
-    val torrents: List<TorrentEntry> = emptyList(),
     val metadata: CatalogMetadata = CatalogMetadata(),
     val filter: CatalogFilter = CatalogFilter(),
     val selectedMediaType: MediaType? = null,
-    val hideScreenOnly: Boolean = true,
     val isSearching: Boolean = false,
     val hasSearched: Boolean = false,
     val errorMessage: String? = null
@@ -53,17 +45,12 @@ data class SearchUiState(
 sealed interface SearchEffect {
     data class OpenMovie(val movieId: String, val mediaType: String) : SearchEffect
     data class OpenPerson(val personId: String) : SearchEffect
-    data class LaunchPlayer(val request: PlayerLaunchRequest) : SearchEffect
-    data class Toast(val message: String) : SearchEffect
 }
 
 class SearchViewModel(
     private val repository: MediaRepository,
-    private val directTorrentAggregator: DirectTorrentAggregator,
     private val libraryDao: LibraryDao,
-    private val settingsDataStore: SettingsDataStore,
-    private val torrServeManager: TorrServeManager,
-    private val offlineDownloader: OfflineDownloader
+    private val settingsDataStore: SettingsDataStore
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SearchUiState())
@@ -84,10 +71,7 @@ class SearchViewModel(
         viewModelScope.launch {
             settingsDataStore.settingsFlow.collect { s ->
                 _uiState.update {
-                    it.copy(
-                        hideScreenOnly = s.hideScreenOnly,
-                        filter = it.filter.copy(ageMin = s.ageMinFilter)
-                    )
+                    it.copy(filter = it.filter.copy(ageMin = s.ageMinFilter))
                 }
             }
         }
@@ -150,18 +134,10 @@ class SearchViewModel(
         searchJob = viewModelScope.launch {
             libraryDao.upsertSearchQuery(SearchHistoryEntity(q, System.currentTimeMillis()))
             val settings = settingsDataStore.settingsFlow.first()
-            val catalogDeferred = async {
-                repository.search(q, limit = 40, offset = 0, ageMin = settings.ageMinFilter)
-            }
-            val torrentDeferred = async {
-                repository.searchTorrents(q, includeScreen = !settings.hideScreenOnly)
-            }
-
-            val catRes = catalogDeferred.await()
-            val torrRes = torrentDeferred.await()
+            val catRes = repository.search(q, limit = 40, offset = 0, ageMin = settings.ageMinFilter)
             val curSnapshot = _uiState.value
 
-            val (raw, filteredMovies, persons, dedupedTorrents) = withContext(Dispatchers.Default) {
+            val (raw, filteredMovies, persons) = withContext(Dispatchers.Default) {
                 val bundle = catRes.getOrNull()
                 val rawList = bundle?.movies.orEmpty().distinctBy { "${it.mediaType.apiValue}_${it.id}" }.toList()
                 val filteredList = applyLocalFilterAndSort(
@@ -171,11 +147,7 @@ class SearchViewModel(
                     curSnapshot.metadata
                 )
                 val personsList = bundle?.persons.orEmpty().distinctBy { it.id }.toList()
-                val mergedTorrents = directTorrentAggregator.mergeAndDeduplicate(
-                    entries = torrRes.getOrDefault(emptyList()),
-                    excludeCamRip = settings.hideScreenOnly
-                ).toList()
-                SearchComputedResult(rawList, filteredList, personsList, mergedTorrents)
+                Triple(rawList, filteredList, personsList)
             }
 
             _uiState.update { cur ->
@@ -184,7 +156,6 @@ class SearchViewModel(
                     rawMovies = raw,
                     movies = filteredMovies,
                     persons = persons,
-                    torrents = dedupedTorrents,
                     errorMessage = catRes.exceptionOrNull()?.message
                 )
             }
@@ -232,57 +203,12 @@ class SearchViewModel(
         viewModelScope.launch { libraryDao.clearSearchHistory() }
     }
 
-    fun toggleHideScreenOnly(hide: Boolean) {
-        viewModelScope.launch {
-            settingsDataStore.setHideScreenOnly(hide)
-            if (_uiState.value.hasSearched) submitSearch()
-        }
-    }
-
     fun openMovie(item: CatalogItem) {
         viewModelScope.launch { _effects.send(SearchEffect.OpenMovie(item.id, item.mediaType.apiValue)) }
     }
 
     fun openPerson(person: PersonCreditBrief) {
         viewModelScope.launch { _effects.send(SearchEffect.OpenPerson(person.id)) }
-    }
-
-    fun playTorrent(torrent: TorrentEntry) {
-        viewModelScope.launch {
-            val ready = withContext(Dispatchers.IO) { torrServeManager.ensureReady() }
-            if (ready.isFailure) {
-                _effects.send(SearchEffect.Toast(ready.exceptionOrNull()?.message ?: "TorrServer недоступен"))
-                return@launch
-            }
-            val id = torrent.magnetOrUrl.hashCode().toUInt().toString(16)
-            _effects.send(
-                SearchEffect.LaunchPlayer(
-                    PlayerLaunchRequest(
-                        movieId = "torr_$id",
-                        title = torrent.title,
-                        sourceType = DownloadSourceType.TORRENT.name,
-                        initialTorrentLink = torrent.magnetOrUrl
-                    )
-                )
-            )
-        }
-    }
-
-    fun downloadTorrent(torrent: TorrentEntry) {
-        viewModelScope.launch {
-            val id = "torr_${torrent.magnetOrUrl.hashCode().toUInt().toString(16)}"
-            offlineDownloader.enqueue(
-                movieId = id,
-                title = torrent.title,
-                posterUrl = null,
-                mediaType = "movie",
-                playbackKey = torrent.magnetOrUrl,
-                sourceType = DownloadSourceType.TORRENT
-            ).fold(
-                onSuccess = { _effects.send(SearchEffect.Toast("Добавлено в загрузки")) },
-                onFailure = { _effects.send(SearchEffect.Toast(it.message ?: "Ошибка постановки в очередь")) }
-            )
-        }
     }
 
     private fun applyLocalFilterAndSort(
@@ -314,11 +240,4 @@ class SearchViewModel(
             else -> filtered.toList()
         }
     }
-
-    private data class SearchComputedResult(
-        val rawMovies: List<CatalogItem>,
-        val filteredMovies: List<CatalogItem>,
-        val persons: List<PersonCreditBrief>,
-        val torrents: List<TorrentEntry>
-    )
 }

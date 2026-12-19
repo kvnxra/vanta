@@ -56,6 +56,12 @@ class CompatMediaRepository(
     @Volatile
     private var apiService: CompatApiService? = null
 
+    @Volatile
+    private var lastPreferredMirror: String? = null
+
+    @Volatile
+    private var lastDohMode: DohMode? = null
+
     private val catalogsCache = SimpleCache<String, List<CatalogSection>>(ttlMs = 3_600_000L)
     private val metadataCache = SimpleCache<String, CatalogMetadata>(ttlMs = 86_400_000L)
     private val catalogPageCache = SimpleCache<String, CatalogPage>(ttlMs = 600_000L)
@@ -145,10 +151,17 @@ class CompatMediaRepository(
         dohMode: DohMode,
         clearCatalogCache: Boolean = true
     ) {
+        val mirrorChanged = lastPreferredMirror != preferredMirror
+        val dohChanged = lastDohMode != dohMode
+        val needsReset = clearCatalogCache || mirrorChanged || dohChanged || apiService == null
+        lastPreferredMirror = preferredMirror
+        lastDohMode = dohMode
         dnsResolver.mode = dohMode
         mirrorSelector.setPinnedMirror(preferredMirror)
-        apiBaseUrl = mirrorSelector.defaultApiBase()
-        apiService = null
+        if (needsReset) {
+            apiBaseUrl = mirrorSelector.defaultApiBase()
+            apiService = null
+        }
         if (clearCatalogCache) {
             catalogPageCache.clear()
             catalogsCache.clear()

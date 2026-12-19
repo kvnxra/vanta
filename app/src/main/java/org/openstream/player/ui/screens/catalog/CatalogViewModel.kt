@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.openstream.player.core.model.CatalogFilter
 import org.openstream.player.core.model.CatalogItem
 import org.openstream.player.core.model.CatalogMetadata
@@ -27,6 +28,9 @@ import org.openstream.player.core.model.CatalogSection
 import org.openstream.player.core.model.MediaType
 import org.openstream.player.core.model.MovieDetails
 import org.openstream.player.data.local.FavoriteItemEntity
+import org.openstream.player.data.local.HomeSectionConfig
+import org.openstream.player.data.local.HomeSectionConfigCodec
+import org.openstream.player.data.local.HomeSectionId
 import org.openstream.player.data.local.LibraryDao
 import org.openstream.player.data.local.SettingsDataStore
 import org.openstream.player.data.local.WatchHistoryEntity
@@ -35,6 +39,7 @@ import org.openstream.player.data.network.DohMode
 import org.openstream.player.data.repository.CatalogSourceMode
 import org.openstream.player.data.repository.CompatMediaRepository
 import org.openstream.player.data.repository.MediaRepository
+import java.util.Locale
 
 private data class CatalogReloadTrigger(
     val ageMin: Int?,
@@ -42,6 +47,19 @@ private data class CatalogReloadTrigger(
     val preferredMirror: String?,
     val dohMode: DohMode
 )
+
+private data class RecommendationSeed(
+    val movieId: String,
+    val mediaType: String
+)
+
+enum class HomeQuickFilter(val label: String, val mediaType: MediaType?) {
+    ALL("Все", null),
+    MOVIES("Фильмы", MediaType.MOVIE),
+    SERIES("Сериалы", MediaType.SERIES),
+    CARTOONS("Мультфильмы", MediaType.CARTOON),
+    ANIME("Аниме", MediaType.ANIME)
+}
 
 @Immutable
 data class ContinueWatchingEntry(
@@ -59,7 +77,8 @@ data class ContinueWatchingEntry(
 @Immutable
 data class CatalogSectionRail(
     val section: CatalogSection,
-    val items: List<CatalogItem>
+    val items: List<CatalogItem>,
+    val homeSectionId: HomeSectionId? = null
 )
 
 @Immutable
@@ -67,6 +86,9 @@ data class CatalogUiState(
     val sections: List<CatalogSection> = emptyList(),
     val selectedSectionId: String = "",
     val isEditorialOverview: Boolean = true,
+    val quickFilter: HomeQuickFilter = HomeQuickFilter.ALL,
+    val homeSectionConfigs: List<HomeSectionConfig> = HomeSectionConfigCodec.defaultList(),
+    val showContinueWatching: Boolean = true,
     val featuredItem: CatalogItem? = null,
     val featuredSectionTitle: String? = null,
     val featuredDetails: MovieDetails? = null,
@@ -77,6 +99,7 @@ data class CatalogUiState(
     val metadata: CatalogMetadata = CatalogMetadata(),
     val filter: CatalogFilter = CatalogFilter(),
     val isLoading: Boolean = true,
+    val isLoadingHomeRails: Boolean = false,
     val isLoadingMore: Boolean = false,
     val hasMore: Boolean = false,
     val errorMessage: String? = null
@@ -102,11 +125,22 @@ class CatalogViewModel(
     private var loadJob: Job? = null
     private var sectionJob: Job? = null
     private var featuredJob: Job? = null
+    private var missingRailJob: Job? = null
     private var lastNetworkConfig: Pair<String?, DohMode>? = null
     private var currentFavoriteIds: Set<String> = emptySet()
+    private var currentHistoryIds: Set<String> = emptySet()
+    private var currentRecSeeds: List<RecommendationSeed> = emptyList()
+    private var lastRecSeedKey: List<String> = emptyList()
+    private var allContinueWatching: List<ContinueWatchingEntry> = emptyList()
+
+    private val cachedRailsByHomeId = HashMap<HomeSectionId, CatalogSectionRail>()
+    private var cachedRecommendationItems: List<CatalogItem> = emptyList()
+    private var cachedSections: List<CatalogSection> = emptyList()
+    private var currentHomeConfigs: List<HomeSectionConfig> = HomeSectionConfigCodec.defaultList()
 
     init {
         observeLocalLibrary()
+        observeHomeSectionConfigs()
         observeSettings()
     }
 
@@ -118,23 +152,78 @@ class CatalogViewModel(
                 libraryDao.observeFavorites()
             ) { history, progressList, favorites ->
                 val favIds = favorites.map { it.movieId }.toSet()
+                val histIds = history.map { it.movieId }.toSet()
                 val progressByMovie = progressList.groupBy { it.movieId }
                 val entries = history.take(12).map { item ->
                     buildContinueEntry(item, progressByMovie[item.movieId].orEmpty())
                 }.toList()
-                entries to favIds
-            }
-                .flowOn(Dispatchers.Default)
-                .collect { (entries, favIds) ->
-                    currentFavoriteIds = favIds
-                    _uiState.update { cur ->
-                        val featuredId = cur.featuredItem?.id
-                        cur.copy(
-                            continueWatching = entries,
-                            isFeaturedFavorite = featuredId != null && favIds.contains(featuredId)
-                        )
+
+                val seeds = buildList {
+                    for (h in history) {
+                        if (none { it.movieId == h.movieId }) {
+                            add(RecommendationSeed(h.movieId, h.mediaType))
+                        }
+                        if (size >= MAX_REC_SEEDS) break
+                    }
+                    if (size < MAX_REC_SEEDS) {
+                        for (f in favorites) {
+                            if (none { it.movieId == f.movieId }) {
+                                add(RecommendationSeed(f.movieId, f.mediaType))
+                            }
+                            if (size >= MAX_REC_SEEDS) break
+                        }
                     }
                 }
+                Triple(entries, favIds to histIds, seeds)
+            }
+                .flowOn(Dispatchers.Default)
+                .collect { (entries, idsPair, seeds) ->
+                    val (favIds, histIds) = idsPair
+                    val prevSeedKey = lastRecSeedKey
+                    val nextSeedKey = seeds.map { "${it.movieId}|${it.mediaType}" }
+                    currentFavoriteIds = favIds
+                    currentHistoryIds = histIds
+                    currentRecSeeds = seeds
+                    lastRecSeedKey = nextSeedKey
+                    allContinueWatching = entries
+
+                    if (cachedRecommendationItems.isNotEmpty()) {
+                        val excluded = favIds + histIds
+                        val pruned = cachedRecommendationItems.filterNot { it.id in excluded }
+                        if (pruned.size != cachedRecommendationItems.size) {
+                            cachedRecommendationItems = pruned
+                            updateRecommendationRailCache(pruned)
+                        }
+                    }
+
+                    rebuildDisplayedHomeState()
+
+                    val recEnabled = currentHomeConfigs.any { it.id == HomeSectionId.RECOMMENDATIONS && it.enabled }
+                    if (recEnabled && seeds.isNotEmpty() && prevSeedKey != nextSeedKey && cachedSections.isNotEmpty()) {
+                        loadMissingActiveRails()
+                    }
+                }
+        }
+    }
+
+    private fun observeHomeSectionConfigs() {
+        viewModelScope.launch {
+            settingsDataStore.ensureHomeSectionsLoaded()
+            settingsDataStore.homeSectionsFlow.collect { configs ->
+                currentHomeConfigs = configs
+                _uiState.update {
+                    it.copy(
+                        homeSectionConfigs = configs,
+                        showContinueWatching = configs.any { c -> c.id == HomeSectionId.CONTINUE_WATCHING && c.enabled }
+                    )
+                }
+                // Re-order and filter already loaded rails purely in memory without network calls.
+                rebuildDisplayedHomeState()
+                // Only fetch newly enabled sections that are not cached yet.
+                if (cachedSections.isNotEmpty() || currentRecSeeds.isNotEmpty()) {
+                    loadMissingActiveRails()
+                }
+            }
         }
     }
 
@@ -167,8 +256,20 @@ class CatalogViewModel(
 
     fun loadInitial() {
         loadJob?.cancel()
+        missingRailJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val configs = settingsDataStore.ensureHomeSectionsLoaded()
+            currentHomeConfigs = configs
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    isLoadingHomeRails = true,
+                    errorMessage = null,
+                    homeSectionConfigs = configs,
+                    showContinueWatching = configs.any { c -> c.id == HomeSectionId.CONTINUE_WATCHING && c.enabled }
+                )
+            }
+
             val sectionsResult = repository.getCatalogs()
             val metadata = repository.getCatalogMetadata().getOrDefault(CatalogMetadata())
 
@@ -177,27 +278,18 @@ class CatalogViewModel(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
+                        isLoadingHomeRails = false,
                         errorMessage = err.message ?: "Не удалось загрузить список каталогов"
                     )
                 }
                 return@launch
             }
 
-            if (sections.isEmpty()) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        sections = emptyList(),
-                        sectionRails = emptyList(),
-                        items = emptyList()
-                    )
-                }
-                return@launch
-            }
+            cachedSections = sections
 
             val currentId = _uiState.value.selectedSectionId
                 .takeIf { id -> sections.any { it.id == id } }
-                ?: sections.first().id
+                ?: sections.firstOrNull()?.id.orEmpty()
 
             _uiState.update {
                 it.copy(
@@ -207,38 +299,94 @@ class CatalogViewModel(
                 )
             }
 
-            val railSections = sections.take(MAX_OVERVIEW_RAILS)
-            val railFilter = CatalogFilter(ageMin = _uiState.value.filter.ageMin)
-            val loadedRails = coroutineScope {
-                railSections.map { section ->
-                    async {
-                        val page = repository.getCatalog(
-                            name = section.id,
-                            limit = RAIL_PAGE_SIZE,
-                            offset = 0,
-                            filter = railFilter
-                        ).getOrNull()
-                        val items = page?.items.orEmpty().distinctBy { it.id }.toList()
-                        if (items.isNotEmpty()) CatalogSectionRail(section, items) else null
-                    }
-                }.awaitAll().filterNotNull().toList()
+            val enabledIds = configs.filter { it.enabled }.map { it.id }
+            val catalogTargetIds = enabledIds.filter { it in CATALOG_HOME_SECTION_IDS }
+            val recEnabled = HomeSectionId.RECOMMENDATIONS in enabledIds
+            val wantsAnyRemote = catalogTargetIds.isNotEmpty() || (recEnabled && currentRecSeeds.isNotEmpty())
+
+            if (sections.isEmpty() && catalogTargetIds.isNotEmpty()) {
+                cachedRailsByHomeId.clear()
+                rebuildDisplayedHomeState()
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isLoadingHomeRails = false,
+                        errorMessage = "Зеркало вернуло пустой список каталогов"
+                    )
+                }
+                return@launch
             }
 
-            val firstRail = loadedRails.firstOrNull()
-            val featured = firstRail?.items?.firstOrNull()
+            val railFilterBase = CatalogFilter(ageMin = _uiState.value.filter.ageMin)
+
+            val (loadedCatalogRails, loadedRecItems) = coroutineScope {
+                val catalogDeferreds = catalogTargetIds.mapNotNull { homeId ->
+                    val target = resolveCatalogTarget(homeId, sections, railFilterBase)
+                    target?.let { (section, filter) ->
+                        async {
+                            val page = repository.getCatalog(
+                                name = section.id,
+                                limit = RAIL_PAGE_SIZE,
+                                offset = 0,
+                                filter = filter
+                            ).getOrNull()
+                            val items = page?.items.orEmpty().distinctBy { it.id }.toList()
+                            if (items.isNotEmpty()) {
+                                homeId to CatalogSectionRail(
+                                    section = section.copy(title = homeId.title),
+                                    items = items,
+                                    homeSectionId = homeId
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                }
+
+                val recDeferred = if (recEnabled && currentRecSeeds.isNotEmpty()) {
+                    async { fetchRecommendations(currentRecSeeds) }
+                } else {
+                    null
+                }
+
+                val catRails = catalogDeferreds.awaitAll().filterNotNull()
+                val recs = recDeferred?.await().orEmpty()
+                catRails to recs
+            }
+
+            cachedRailsByHomeId.clear()
+            for ((homeId, rail) in loadedCatalogRails) {
+                cachedRailsByHomeId[homeId] = rail
+            }
+            cachedRecommendationItems = loadedRecItems
+            updateRecommendationRailCache(loadedRecItems)
+
+            val hasAnyLoadedRemote = loadedCatalogRails.isNotEmpty() || loadedRecItems.isNotEmpty()
+            val errorMsg = if (wantsAnyRemote && !hasAnyLoadedRemote) {
+                "Не удалось загрузить разделы каталога"
+            } else {
+                null
+            }
+
+            rebuildDisplayedHomeState()
+
+            val featured = _uiState.value.sectionRails
+                .firstOrNull { it.homeSectionId != HomeSectionId.RECOMMENDATIONS }
+                ?.items?.firstOrNull()
+                ?: _uiState.value.sectionRails.firstOrNull()?.items?.firstOrNull()
+            val featuredTitle = _uiState.value.sectionRails
+                .firstOrNull { rail -> featured != null && rail.items.any { it.id == featured.id } }
+                ?.section?.title
 
             _uiState.update { cur ->
                 cur.copy(
-                    sectionRails = loadedRails,
                     featuredItem = featured,
-                    featuredSectionTitle = firstRail?.section?.title,
+                    featuredSectionTitle = featuredTitle,
                     isFeaturedFavorite = featured != null && currentFavoriteIds.contains(featured.id),
                     isLoading = if (cur.isEditorialOverview) false else cur.isLoading,
-                    errorMessage = if (cur.isEditorialOverview && loadedRails.isEmpty()) {
-                        "Разделы каталога не вернули элементов"
-                    } else {
-                        null
-                    }
+                    isLoadingHomeRails = false,
+                    errorMessage = if (cur.isEditorialOverview) errorMsg else cur.errorMessage
                 )
             }
 
@@ -246,10 +394,176 @@ class CatalogViewModel(
                 loadFeaturedDetails(featured)
             }
 
-            if (!_uiState.value.isEditorialOverview) {
+            if (!_uiState.value.isEditorialOverview && currentId.isNotBlank()) {
                 loadSectionPage(sectionId = currentId, reset = true)
             }
         }
+    }
+
+    private fun loadMissingActiveRails() {
+        val enabledIds = currentHomeConfigs.filter { it.enabled }.map { it.id }
+        val missingCatalogIds = enabledIds.filter {
+            it in CATALOG_HOME_SECTION_IDS && !cachedRailsByHomeId.containsKey(it)
+        }
+        val needRecs = HomeSectionId.RECOMMENDATIONS in enabledIds &&
+            currentRecSeeds.isNotEmpty() &&
+            !cachedRailsByHomeId.containsKey(HomeSectionId.RECOMMENDATIONS)
+
+        if (missingCatalogIds.isEmpty() && !needRecs) return
+        if (cachedSections.isEmpty() && !needRecs) return
+
+        missingRailJob?.cancel()
+        missingRailJob = viewModelScope.launch {
+            val baseFilter = CatalogFilter(ageMin = _uiState.value.filter.ageMin)
+            val (newRails, newRecs) = coroutineScope {
+                val catDefs = missingCatalogIds.mapNotNull { homeId ->
+                    val target = resolveCatalogTarget(homeId, cachedSections, baseFilter)
+                    target?.let { (section, filter) ->
+                        async {
+                            val page = repository.getCatalog(
+                                name = section.id,
+                                limit = RAIL_PAGE_SIZE,
+                                offset = 0,
+                                filter = filter
+                            ).getOrNull()
+                            val items = page?.items.orEmpty().distinctBy { it.id }.toList()
+                            if (items.isNotEmpty()) {
+                                homeId to CatalogSectionRail(
+                                    section = section.copy(title = homeId.title),
+                                    items = items,
+                                    homeSectionId = homeId
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                }
+                val recDef = if (needRecs) {
+                    async { fetchRecommendations(currentRecSeeds) }
+                } else {
+                    null
+                }
+                catDefs.awaitAll().filterNotNull() to recDef?.await()
+            }
+
+            for ((homeId, rail) in newRails) {
+                cachedRailsByHomeId[homeId] = rail
+            }
+            if (newRecs != null) {
+                cachedRecommendationItems = newRecs
+                updateRecommendationRailCache(newRecs)
+            }
+            rebuildDisplayedHomeState()
+        }
+    }
+
+    private suspend fun fetchRecommendations(seeds: List<RecommendationSeed>): List<CatalogItem> =
+        coroutineScope {
+            val results = seeds.take(MAX_REC_SEEDS).map { seed ->
+                async(Dispatchers.IO) {
+                    repository.getMovieDetails(seed.movieId, seed.mediaType)
+                        .getOrNull()
+                        ?.similar
+                        .orEmpty()
+                }
+            }.awaitAll()
+
+            withContext(Dispatchers.Default) {
+                val excluded = currentHistoryIds + currentFavoriteIds
+                results.flatten()
+                    .distinctBy { "${it.mediaType.apiValue}_${it.id}" }
+                    .filterNot { it.id in excluded }
+                    .take(RAIL_PAGE_SIZE)
+                    .toList()
+            }
+        }
+
+    private fun updateRecommendationRailCache(items: List<CatalogItem>) {
+        if (items.isEmpty()) {
+            cachedRailsByHomeId.remove(HomeSectionId.RECOMMENDATIONS)
+        } else {
+            cachedRailsByHomeId[HomeSectionId.RECOMMENDATIONS] = CatalogSectionRail(
+                section = CatalogSection(
+                    id = HomeSectionId.RECOMMENDATIONS.stableKey,
+                    title = HomeSectionId.RECOMMENDATIONS.title,
+                    mediaType = "all"
+                ),
+                items = items.toList(),
+                homeSectionId = HomeSectionId.RECOMMENDATIONS
+            )
+        }
+    }
+
+    private fun rebuildDisplayedHomeState() {
+        val quickFilter = _uiState.value.quickFilter
+        val typeFilter = quickFilter.mediaType
+        val orderedConfigs = currentHomeConfigs.sortedBy { it.order }
+
+        val filteredContinue = if (typeFilter == null) {
+            allContinueWatching
+        } else {
+            allContinueWatching.filter { MediaType.fromRaw(it.mediaType) == typeFilter }
+        }
+
+        val orderedRails = buildList {
+            for (cfg in orderedConfigs) {
+                if (!cfg.enabled || cfg.id == HomeSectionId.CONTINUE_WATCHING) continue
+                val rail = cachedRailsByHomeId[cfg.id] ?: continue
+                val items = if (typeFilter == null) {
+                    rail.items
+                } else {
+                    rail.items.filter { it.mediaType == typeFilter }
+                }
+                if (items.isNotEmpty()) {
+                    add(rail.copy(items = items))
+                }
+            }
+        }
+
+        _uiState.update { cur ->
+            val featuredId = cur.featuredItem?.id
+            cur.copy(
+                continueWatching = filteredContinue,
+                sectionRails = orderedRails,
+                showContinueWatching = orderedConfigs.any {
+                    it.id == HomeSectionId.CONTINUE_WATCHING && it.enabled
+                },
+                isFeaturedFavorite = featuredId != null && currentFavoriteIds.contains(featuredId)
+            )
+        }
+    }
+
+    private fun resolveCatalogTarget(
+        homeId: HomeSectionId,
+        sections: List<CatalogSection>,
+        baseFilter: CatalogFilter
+    ): Pair<CatalogSection, CatalogFilter>? {
+        if (sections.isEmpty()) return null
+        val matched = sections.firstOrNull { matchesHomeSection(it, homeId) }
+        return when (homeId) {
+            HomeSectionId.TRENDING -> {
+                val sec = matched ?: sections.first()
+                sec to baseFilter.copy(sort = "popularity")
+            }
+            HomeSectionId.TOP_RATED -> {
+                val sec = matched ?: sections.first()
+                sec to baseFilter.copy(sort = "rating")
+            }
+            HomeSectionId.MOVIES,
+            HomeSectionId.SERIES,
+            HomeSectionId.CARTOONS,
+            HomeSectionId.ANIME -> {
+                matched?.let { it to baseFilter }
+            }
+            HomeSectionId.CONTINUE_WATCHING,
+            HomeSectionId.RECOMMENDATIONS -> null
+        }
+    }
+
+    fun selectQuickFilter(filter: HomeQuickFilter) {
+        _uiState.update { it.copy(quickFilter = filter) }
+        rebuildDisplayedHomeState()
     }
 
     private fun loadFeaturedDetails(item: CatalogItem) {
@@ -267,10 +581,14 @@ class CatalogViewModel(
     }
 
     fun selectOverview() {
-        _uiState.update { it.copy(isEditorialOverview = true, errorMessage = null) }
+        _uiState.update { it.copy(isEditorialOverview = true) }
     }
 
     fun selectSection(sectionId: String) {
+        if (sectionId == HomeSectionId.RECOMMENDATIONS.stableKey) {
+            _uiState.update { it.copy(isEditorialOverview = true) }
+            return
+        }
         val cur = _uiState.value
         if (!cur.isEditorialOverview && sectionId == cur.selectedSectionId && cur.items.isNotEmpty()) return
         _uiState.update {
@@ -442,6 +760,45 @@ class CatalogViewModel(
     companion object {
         private const val PAGE_SIZE = 48
         private const val RAIL_PAGE_SIZE = 14
-        private const val MAX_OVERVIEW_RAILS = 4
+        private const val MAX_REC_SEEDS = 3
+
+        private val CATALOG_HOME_SECTION_IDS = setOf(
+            HomeSectionId.TRENDING,
+            HomeSectionId.MOVIES,
+            HomeSectionId.SERIES,
+            HomeSectionId.CARTOONS,
+            HomeSectionId.ANIME,
+            HomeSectionId.TOP_RATED
+        )
+
+        fun matchesHomeSection(section: CatalogSection, homeId: HomeSectionId): Boolean {
+            val id = section.id.trim().lowercase(Locale.ROOT)
+            val title = section.title.trim().lowercase(Locale.ROOT)
+            val type = section.mediaType.trim().lowercase(Locale.ROOT)
+            val combined = "$id $title"
+
+            return when (homeId) {
+                HomeSectionId.ANIME ->
+                    type == "anime" || combined.contains("anime") || combined.contains("аниме")
+                HomeSectionId.CARTOONS ->
+                    type == "cartoon" || combined.contains("cartoon") || combined.contains("mult") ||
+                        combined.contains("мульт") || combined.contains("анимац")
+                HomeSectionId.SERIES ->
+                    type == "tv" || type == "series" || combined.contains("series") ||
+                        combined.contains("serial") || combined.contains("сериал")
+                HomeSectionId.MOVIES ->
+                    (type == "movie" || type == "film" || combined.contains("movie") ||
+                        combined.contains("film") || combined.contains("фильм") || combined.contains("кино")) &&
+                        !combined.contains("мульт") && !combined.contains("аниме") && !combined.contains("сериал")
+                HomeSectionId.TOP_RATED ->
+                    combined.contains("top") || combined.contains("rating") || combined.contains("best") ||
+                        combined.contains("рейтинг") || combined.contains("лучш") || combined.contains("топ")
+                HomeSectionId.TRENDING ->
+                    combined.contains("trend") || combined.contains("popular") || combined.contains("популяр") ||
+                        combined.contains("тренд") || combined.contains("новин") || combined.contains("хит")
+                HomeSectionId.CONTINUE_WATCHING,
+                HomeSectionId.RECOMMENDATIONS -> false
+            }
+        }
     }
 }

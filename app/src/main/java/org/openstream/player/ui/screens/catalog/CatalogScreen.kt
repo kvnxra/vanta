@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DashboardCustomize
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -90,6 +91,7 @@ import org.openstream.player.core.model.CatalogFilter
 import org.openstream.player.core.model.CatalogItem
 import org.openstream.player.core.model.MediaType
 import org.openstream.player.core.model.MovieDetails
+import org.openstream.player.data.local.HomeSectionId
 import org.openstream.player.ui.components.AdaptiveContentContainer
 import org.openstream.player.ui.components.CinematicFilterChip
 import org.openstream.player.ui.components.CinematicSectionHeader
@@ -106,7 +108,8 @@ fun CatalogScreen(
     viewModel: CatalogViewModel,
     onOpenMovie: (movieId: String, mediaType: String) -> Unit,
     onOpenSearch: () -> Unit = {},
-    onOpenLibrary: () -> Unit = {}
+    onOpenLibrary: () -> Unit = {},
+    onOpenHomeSettings: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showFilterSheet by remember { mutableStateOf(false) }
@@ -189,6 +192,12 @@ fun CatalogScreen(
                             }
                         )
                     }
+                    IconButton(onClick = onOpenHomeSettings) {
+                        Icon(
+                            imageVector = Icons.Outlined.DashboardCustomize,
+                            contentDescription = "Настройка Главной"
+                        )
+                    }
                     IconButton(onClick = onOpenLibrary) {
                         Icon(
                             imageVector = Icons.Outlined.BookmarkBorder,
@@ -204,20 +213,33 @@ fun CatalogScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (state.sections.isNotEmpty()) {
-                AdaptiveContentContainer {
-                    LazyRow(
-                        contentPadding = PaddingValues(
-                            horizontal = layoutMetrics.horizontalPadding,
-                            vertical = spacing.xs
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(spacing.xs)
-                    ) {
-                        item(key = "overview", contentType = "section_chip") {
+            // Compact quick filter bar at top of Home
+            AdaptiveContentContainer {
+                LazyRow(
+                    contentPadding = PaddingValues(
+                        horizontal = layoutMetrics.horizontalPadding,
+                        vertical = 4.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (state.isEditorialOverview) {
+                        items(
+                            items = HomeQuickFilter.entries,
+                            key = { "qf_${it.name}" },
+                            contentType = { "quick_filter_chip" }
+                        ) { qf ->
                             CinematicFilterChip(
-                                selected = state.isEditorialOverview,
+                                selected = state.quickFilter == qf,
+                                onClick = { viewModel.selectQuickFilter(qf) },
+                                label = qf.label
+                            )
+                        }
+                    } else {
+                        item(key = "overview_back", contentType = "section_chip") {
+                            CinematicFilterChip(
+                                selected = false,
                                 onClick = { viewModel.selectOverview() },
-                                label = "Обзор"
+                                label = "Главная"
                             )
                         }
                         items(
@@ -226,7 +248,7 @@ fun CatalogScreen(
                             contentType = { "section_chip" }
                         ) { section ->
                             CinematicFilterChip(
-                                selected = !state.isEditorialOverview && section.id == state.selectedSectionId,
+                                selected = section.id == state.selectedSectionId,
                                 onClick = { viewModel.selectSection(section.id) },
                                 label = section.title
                             )
@@ -300,12 +322,13 @@ fun CatalogScreen(
                 }
             }
 
+            val hasVisibleContinue = state.showContinueWatching && state.continueWatching.isNotEmpty()
             val isActiveModeLoading = state.isLoading && (
-                (state.isEditorialOverview && state.sectionRails.isEmpty()) ||
+                (state.isEditorialOverview && state.sectionRails.isEmpty() && !hasVisibleContinue) ||
                     (!state.isEditorialOverview && state.items.isEmpty())
                 )
             val isActiveModeError = state.errorMessage != null && (
-                (state.isEditorialOverview && state.sectionRails.isEmpty()) ||
+                (state.isEditorialOverview && state.sectionRails.isEmpty() && !hasVisibleContinue) ||
                     (!state.isEditorialOverview && state.items.isEmpty())
                 )
             val contentModeKey = when {
@@ -361,7 +384,8 @@ fun CatalogScreen(
                             onOpenContinue = viewModel::onContinueClick,
                             onToggleFeaturedFavorite = viewModel::toggleFeaturedFavorite,
                             onOpenSection = viewModel::selectSection,
-                            onOpenLibrary = onOpenLibrary
+                            onOpenLibrary = onOpenLibrary,
+                            onRetry = viewModel::loadInitial
                         )
                     }
 
@@ -451,65 +475,117 @@ private fun EditorialHomeContent(
     onOpenContinue: (ContinueWatchingEntry) -> Unit,
     onToggleFeaturedFavorite: () -> Unit,
     onOpenSection: (String) -> Unit,
-    onOpenLibrary: () -> Unit
+    onOpenLibrary: () -> Unit,
+    onRetry: () -> Unit
 ) {
     val layoutMetrics = LocalWindowLayoutMetrics.current
     val spacing = LocalOpenStreamSpacing.current
-    val railPosterWidth = if (layoutMetrics.isCompact) 140.dp else 156.dp
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    val railPosterWidth = if (layoutMetrics.isCompact) 114.dp else 136.dp
+    val orderedConfigs = remember(state.homeSectionConfigs) {
+        state.homeSectionConfigs.sortedBy { it.order }
+    }
+    val railsByHomeId = remember(state.sectionRails) {
+        state.sectionRails.associateBy { it.homeSectionId }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = spacing.xl),
-        verticalArrangement = Arrangement.spacedBy(spacing.lg)
+        contentPadding = PaddingValues(top = 4.dp, bottom = spacing.lg),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        state.featuredItem?.let { featured ->
-            item(key = "featured_${featured.id}", contentType = "hero") {
-                AdaptiveContentContainer {
-                    FeaturedHeroCard(
-                        item = featured,
-                        details = state.featuredDetails,
-                        sectionTitle = state.featuredSectionTitle,
-                        isFavorite = state.isFeaturedFavorite,
-                        ratingSource = state.filter.ratingSource,
-                        isWide = layoutMetrics.isMediumOrWider,
-                        onWatch = { onOpenMovie(featured) },
-                        onToggleFavorite = onToggleFeaturedFavorite,
-                        modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
-                    )
+        if (state.quickFilter == HomeQuickFilter.ALL) {
+            state.featuredItem?.let { featured ->
+                item(key = "featured_${featured.id}", contentType = "hero") {
+                    AdaptiveContentContainer {
+                        FeaturedHeroCard(
+                            item = featured,
+                            details = state.featuredDetails,
+                            sectionTitle = state.featuredSectionTitle,
+                            isFavorite = state.isFeaturedFavorite,
+                            ratingSource = state.filter.ratingSource,
+                            isWide = layoutMetrics.isMediumOrWider,
+                            onWatch = { onOpenMovie(featured) },
+                            onToggleFavorite = onToggleFeaturedFavorite,
+                            modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
+                        )
+                    }
                 }
             }
         }
 
-        if (state.continueWatching.isNotEmpty()) {
-            item(key = "continue_watching", contentType = "continue_rail") {
-                Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
-                    AdaptiveContentContainer {
-                        CinematicSectionHeader(
-                            title = "Продолжить просмотр",
-                            actionLabel = "Вся история",
-                            actionIcon = Icons.AutoMirrored.Outlined.ArrowForward,
-                            onAction = onOpenLibrary,
-                            modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
-                        )
-                    }
-                    AdaptiveContentContainer {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
-                            horizontalArrangement = Arrangement.spacedBy(spacing.sm)
-                        ) {
-                            items(
-                                items = state.continueWatching,
-                                key = { it.movieId },
-                                contentType = { "continue_card" }
-                            ) { entry ->
-                                PosterCard(
-                                    item = entry.catalogItem,
-                                    posterWidth = railPosterWidth,
-                                    progressFraction = entry.progressRatio,
-                                    subtitleOverride = entry.subtitleLabel,
-                                    onClick = { onOpenContinue(entry) },
-                                    modifier = Modifier.width(railPosterWidth)
+        orderedConfigs.forEach { cfg ->
+            if (!cfg.enabled) return@forEach
+            if (cfg.id == HomeSectionId.CONTINUE_WATCHING) {
+                if (state.continueWatching.isNotEmpty()) {
+                    item(key = "sec_continue_watching", contentType = "continue_rail") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AdaptiveContentContainer {
+                                CinematicSectionHeader(
+                                    title = "Продолжить просмотр",
+                                    actionLabel = "Вся история",
+                                    actionIcon = Icons.AutoMirrored.Outlined.ArrowForward,
+                                    onAction = onOpenLibrary,
+                                    compact = true,
+                                    modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
                                 )
+                            }
+                            AdaptiveContentContainer {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(
+                                        items = state.continueWatching,
+                                        key = { it.movieId },
+                                        contentType = { "continue_card" }
+                                    ) { entry ->
+                                        PosterCard(
+                                            item = entry.catalogItem,
+                                            posterWidth = railPosterWidth,
+                                            progressFraction = entry.progressRatio,
+                                            subtitleOverride = entry.subtitleLabel,
+                                            onClick = { onOpenContinue(entry) },
+                                            modifier = Modifier.width(railPosterWidth)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                val rail = railsByHomeId[cfg.id] ?: return@forEach
+                item(key = "sec_${cfg.id.stableKey}", contentType = "section_rail") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AdaptiveContentContainer {
+                            CinematicSectionHeader(
+                                title = rail.section.title,
+                                actionLabel = if (cfg.id == HomeSectionId.RECOMMENDATIONS) null else "Смотреть всё",
+                                actionIcon = if (cfg.id == HomeSectionId.RECOMMENDATIONS) null else Icons.AutoMirrored.Outlined.ArrowForward,
+                                onAction = if (cfg.id == HomeSectionId.RECOMMENDATIONS) null else ({ onOpenSection(rail.section.id) }),
+                                compact = true,
+                                modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
+                            )
+                        }
+                        AdaptiveContentContainer {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(
+                                    items = rail.items,
+                                    key = { "${cfg.id.stableKey}_${it.id}" },
+                                    contentType = { "poster_card" }
+                                ) { item ->
+                                    PosterCard(
+                                        item = item,
+                                        posterWidth = railPosterWidth,
+                                        ratingSource = state.filter.ratingSource,
+                                        onClick = { onOpenMovie(item) },
+                                        modifier = Modifier.width(railPosterWidth)
+                                    )
+                                }
                             }
                         }
                     }
@@ -517,38 +593,63 @@ private fun EditorialHomeContent(
             }
         }
 
-        items(
-            items = state.sectionRails,
-            key = { it.section.id },
-            contentType = { "section_rail" }
-        ) { rail ->
-            Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+        if (state.isLoadingHomeRails && state.sectionRails.isEmpty()) {
+            item(key = "home_rails_loading", contentType = "loading_state") {
                 AdaptiveContentContainer {
-                    CinematicSectionHeader(
-                        title = rail.section.title,
-                        actionLabel = "Смотреть всё",
-                        actionIcon = Icons.AutoMirrored.Outlined.ArrowForward,
-                        onAction = { onOpenSection(rail.section.id) },
-                        modifier = Modifier.padding(horizontal = layoutMetrics.horizontalPadding)
-                    )
-                }
-                AdaptiveContentContainer {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
-                        horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = layoutMetrics.horizontalPadding, vertical = 20.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(
-                            items = rail.items,
-                            key = { "${rail.section.id}_${it.id}" },
-                            contentType = { "poster_card" }
-                        ) { item ->
-                            PosterCard(
-                                item = item,
-                                posterWidth = railPosterWidth,
-                                ratingSource = state.filter.ratingSource,
-                                onClick = { onOpenMovie(item) },
-                                modifier = Modifier.width(railPosterWidth)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Загрузка разделов каталога…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else if (state.errorMessage != null && state.sectionRails.isEmpty()) {
+            val railsError = state.errorMessage.orEmpty()
+            item(key = "home_rails_error", contentType = "error_state") {
+                AdaptiveContentContainer {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = layoutMetrics.horizontalPadding, vertical = 6.dp),
+                        shape = shapeTokens.card,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
                             )
+                            Text(
+                                text = railsError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onRetry) {
+                                Text("Повторить")
+                            }
                         }
                     }
                 }
@@ -582,7 +683,7 @@ private fun FeaturedHeroCard(
         ).coerceAtLeast(120.dp)
     val heroImage = details?.backdropUrl ?: item.posterUrl ?: details?.posterUrl
     val bgColor = MaterialTheme.colorScheme.surface
-    val heroHeight = if (isWide) 356.dp else 390.dp
+    val heroHeight = if (isWide) 290.dp else 256.dp
 
     val heroMeta = remember(item, details, sectionTitle, ratingSource) {
         val typeLabel = when (item.mediaType) {

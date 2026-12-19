@@ -248,14 +248,7 @@ class MovieDetailViewModel(
                     _uiState.update { cur ->
                         val resumeLabel = latest?.let { p ->
                             when {
-                                p.season > 0 && p.episode > 0 -> {
-                                    val epName = cur.episodeNames
-                                        .firstOrNull { it.season == p.season && it.episode == p.episode }
-                                        ?.title
-                                        ?.takeIf { it.isNotBlank() }
-                                    if (epName != null) "С${p.season} Э${p.episode} «$epName»"
-                                    else "Сезон ${p.season}, Серия ${p.episode}"
-                                }
+                                p.season > 0 && p.episode > 0 -> "Сезон ${p.season}, Серия ${p.episode}"
                                 p.fileId > 0 -> "Файл #${p.fileId}"
                                 else -> null
                             }

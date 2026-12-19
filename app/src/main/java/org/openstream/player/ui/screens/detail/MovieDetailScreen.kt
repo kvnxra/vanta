@@ -814,7 +814,7 @@ private fun DetailHeroSection(
                         FilledTonalButton(
                             onClick = onOpenTorrents,
                             shape = shapeTokens.control,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 52.dp)
@@ -824,26 +824,24 @@ private fun DetailHeroSection(
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                             Column(horizontalAlignment = Alignment.Start) {
                                 val title = when {
-                                    hasTorrentResume -> "Продолжить торрент"
+                                    hasTorrentResume -> "Торрент"
                                     torrentsCount > 0 -> "Торренты ($torrentsCount)"
                                     else -> "Торренты"
                                 }
                                 Text(
                                     text = title,
                                     style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 1
                                 )
                                 if (hasTorrentResume && !lastTorrentResumeLabel.isNullOrBlank()) {
                                     Text(
                                         text = lastTorrentResumeLabel,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                        maxLines = 1
                                     )
                                 }
                             }

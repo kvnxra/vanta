@@ -10,13 +10,129 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.openstream.player.core.model.DeviceIdStrategy
 import org.openstream.player.data.network.DohMode
 import org.openstream.player.data.repository.CatalogSourceMode
+import java.util.Locale
+
+enum class HomeSectionId(val stableKey: String, val title: String) {
+    @SerializedName("continue_watching") CONTINUE_WATCHING("continue_watching", "Продолжить просмотр"),
+    @SerializedName("recommendations") RECOMMENDATIONS("recommendations", "Рекомендации"),
+    @SerializedName("trending") TRENDING("trending", "Популярное"),
+    @SerializedName("movies") MOVIES("movies", "Фильмы"),
+    @SerializedName("series") SERIES("series", "Сериалы"),
+    @SerializedName("cartoons") CARTOONS("cartoons", "Мультфильмы"),
+    @SerializedName("anime") ANIME("anime", "Аниме"),
+    @SerializedName("top_rated") TOP_RATED("top_rated", "Рейтинговые");
+
+    companion object {
+        fun fromStableKey(raw: String?): HomeSectionId? {
+            if (raw.isNullOrBlank()) return null
+            val norm = raw.trim().lowercase(Locale.ROOT)
+            return entries.firstOrNull {
+                it.stableKey == norm || it.name.lowercase(Locale.ROOT) == norm
+            }
+        }
+    }
+}
+
+@Immutable
+data class HomeSectionConfig(
+    @SerializedName("id") val id: HomeSectionId,
+    @SerializedName("enabled") val enabled: Boolean = true,
+    @SerializedName("order") val order: Int = 0
+)
+
+object HomeSectionConfigCodec {
+    private val gson = Gson()
+
+    fun defaultList(): List<HomeSectionConfig> =
+        HomeSectionId.entries.mapIndexed { idx, id ->
+            HomeSectionConfig(id = id, enabled = true, order = idx)
+        }
+
+    fun encode(configs: List<HomeSectionConfig>): String {
+        val arr = JsonArray()
+        normalize(configs).forEach { cfg ->
+            val obj = JsonObject()
+            obj.addProperty("id", cfg.id.stableKey)
+            obj.addProperty("enabled", cfg.enabled)
+            obj.addProperty("order", cfg.order)
+            arr.add(obj)
+        }
+        return gson.toJson(arr)
+    }
+
+    fun decode(rawJson: String?): List<HomeSectionConfig> {
+        if (rawJson.isNullOrBlank()) return defaultList()
+        return runCatching {
+            val el = JsonParser.parseString(rawJson)
+            if (!el.isJsonArray) return@runCatching defaultList()
+            val parsed = el.asJsonArray.mapNotNull { item ->
+                val obj = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                val key = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString
+                val id = HomeSectionId.fromStableKey(key) ?: return@mapNotNull null
+                val enabled = obj.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+                val order = obj.get("order")?.takeIf { it.isJsonPrimitive }?.asInt ?: Int.MAX_VALUE
+                HomeSectionConfig(id = id, enabled = enabled, order = order)
+            }
+            if (parsed.isEmpty()) defaultList() else normalize(parsed)
+        }.getOrElse { defaultList() }
+    }
+
+    fun normalize(configs: List<HomeSectionConfig>): List<HomeSectionConfig> {
+        val deduped = configs
+            .sortedBy { it.order }
+            .distinctBy { it.id }
+            .toMutableList()
+        val present = deduped.map { it.id }.toSet()
+        for (id in HomeSectionId.entries) {
+            if (id !in present) {
+                deduped.add(HomeSectionConfig(id = id, enabled = true, order = deduped.size))
+            }
+        }
+        return deduped.mapIndexed { idx, cfg -> cfg.copy(order = idx) }
+    }
+
+    fun toggleEnabled(
+        configs: List<HomeSectionConfig>,
+        id: HomeSectionId,
+        enabled: Boolean
+    ): List<HomeSectionConfig> =
+        normalize(configs.map { if (it.id == id) it.copy(enabled = enabled) else it })
+
+    fun moveUp(configs: List<HomeSectionConfig>, id: HomeSectionId): List<HomeSectionConfig> {
+        val list = normalize(configs).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx <= 0) return list
+        val tmp = list[idx - 1]
+        list[idx - 1] = list[idx]
+        list[idx] = tmp
+        return list.mapIndexed { i, cfg -> cfg.copy(order = i) }
+    }
+
+    fun moveDown(configs: List<HomeSectionConfig>, id: HomeSectionId): List<HomeSectionConfig> {
+        val list = normalize(configs).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx < 0 || idx >= list.lastIndex) return list
+        val tmp = list[idx + 1]
+        list[idx + 1] = list[idx]
+        list[idx] = tmp
+        return list.mapIndexed { i, cfg -> cfg.copy(order = i) }
+    }
+}
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "openstream_settings"
@@ -163,6 +279,55 @@ class SettingsDataStore(private val context: Context) {
         context.getSharedPreferences("vanta_playback_memory", Context.MODE_PRIVATE)
     }
 
+    private val homeLayoutPrefs by lazy {
+        context.getSharedPreferences("vanta_home_sections", Context.MODE_PRIVATE)
+    }
+
+    private val _homeSectionsFlow = MutableStateFlow(HomeSectionConfigCodec.defaultList())
+    val homeSectionsFlow: StateFlow<List<HomeSectionConfig>> = _homeSectionsFlow.asStateFlow()
+
+    @Volatile
+    private var homeSectionsLoaded = false
+
+    suspend fun ensureHomeSectionsLoaded(): List<HomeSectionConfig> = withContext(Dispatchers.IO) {
+        if (!homeSectionsLoaded) {
+            val raw = homeLayoutPrefs.getString(KEY_HOME_SECTIONS, null)
+            val decoded = HomeSectionConfigCodec.decode(raw)
+            _homeSectionsFlow.value = decoded
+            homeSectionsLoaded = true
+        }
+        _homeSectionsFlow.value
+    }
+
+    suspend fun saveHomeSections(configs: List<HomeSectionConfig>): List<HomeSectionConfig> =
+        withContext(Dispatchers.IO) {
+            val normalized = HomeSectionConfigCodec.normalize(configs)
+            homeLayoutPrefs.edit()
+                .putString(KEY_HOME_SECTIONS, HomeSectionConfigCodec.encode(normalized))
+                .apply()
+            homeSectionsLoaded = true
+            _homeSectionsFlow.value = normalized
+            normalized
+        }
+
+    suspend fun toggleHomeSection(id: HomeSectionId, enabled: Boolean): List<HomeSectionConfig> {
+        val current = ensureHomeSectionsLoaded()
+        return saveHomeSections(HomeSectionConfigCodec.toggleEnabled(current, id, enabled))
+    }
+
+    suspend fun moveHomeSectionUp(id: HomeSectionId): List<HomeSectionConfig> {
+        val current = ensureHomeSectionsLoaded()
+        return saveHomeSections(HomeSectionConfigCodec.moveUp(current, id))
+    }
+
+    suspend fun moveHomeSectionDown(id: HomeSectionId): List<HomeSectionConfig> {
+        val current = ensureHomeSectionsLoaded()
+        return saveHomeSections(HomeSectionConfigCodec.moveDown(current, id))
+    }
+
+    suspend fun resetHomeSections(): List<HomeSectionConfig> =
+        saveHomeSections(HomeSectionConfigCodec.defaultList())
+
     fun getLastVoiceKey(movieId: String, season: Int, episode: Int): String? {
         return playbackPrefs.getString("voice_${movieId}_${season}_${episode}", null)
             ?: playbackPrefs.getString("voice_${movieId}_default", null)
@@ -247,5 +412,9 @@ class SettingsDataStore(private val context: Context) {
         val PLAYER_RESIZE_MODE = stringPreferencesKey("player_resize_mode")
         val PREFERRED_STREAM_QUALITY = stringPreferencesKey("preferred_stream_quality")
         val AUTO_SKIP_ADS = booleanPreferencesKey("auto_skip_ads")
+    }
+
+    companion object {
+        private const val KEY_HOME_SECTIONS = "home_sections_json"
     }
 }

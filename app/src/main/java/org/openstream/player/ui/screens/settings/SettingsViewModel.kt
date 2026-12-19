@@ -15,6 +15,9 @@ import org.openstream.player.core.model.DeviceIdStrategy
 import org.openstream.player.core.model.SessionIdProvider
 import org.openstream.player.data.local.AppSettings
 import org.openstream.player.data.local.DecoderPreference
+import org.openstream.player.data.local.HomeSectionConfig
+import org.openstream.player.data.local.HomeSectionConfigCodec
+import org.openstream.player.data.local.HomeSectionId
 import org.openstream.player.data.local.LibraryBackupManager
 import org.openstream.player.data.local.SettingsDataStore
 import org.openstream.player.data.network.DohMode
@@ -29,6 +32,7 @@ import java.io.OutputStream
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
+    val homeSections: List<HomeSectionConfig> = HomeSectionConfigCodec.defaultList(),
     val torrStatus: TorrServeStatus = TorrServeStatus.Stopped,
     val currentDeviceId: String = "",
     val externalPingResult: String? = null
@@ -58,12 +62,15 @@ class SettingsViewModel(
 
     init {
         viewModelScope.launch {
+            settingsDataStore.ensureHomeSectionsLoaded()
             combine(
                 settingsDataStore.settingsFlow,
+                settingsDataStore.homeSectionsFlow,
                 torrServeEngine.status
-            ) { settings, torrStatus ->
+            ) { settings, homeSections, torrStatus ->
                 _uiState.value.copy(
                     settings = settings,
+                    homeSections = homeSections,
                     torrStatus = torrStatus,
                     currentDeviceId = sessionIdProvider.currentSessionId()
                 )
@@ -71,6 +78,23 @@ class SettingsViewModel(
                 _uiState.value = next
             }
         }
+    }
+
+    fun toggleHomeSection(id: HomeSectionId, enabled: Boolean) = launchEdit {
+        settingsDataStore.toggleHomeSection(id, enabled)
+    }
+
+    fun moveHomeSectionUp(id: HomeSectionId) = launchEdit {
+        settingsDataStore.moveHomeSectionUp(id)
+    }
+
+    fun moveHomeSectionDown(id: HomeSectionId) = launchEdit {
+        settingsDataStore.moveHomeSectionDown(id)
+    }
+
+    fun resetHomeSections() = launchEdit {
+        settingsDataStore.resetHomeSections()
+        _effects.send(SettingsEffect.Toast("Порядок секций сброшен"))
     }
 
     fun setDynamicColor(enabled: Boolean) = launchEdit {

@@ -18,9 +18,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -29,6 +35,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -48,6 +55,8 @@ import org.openstream.player.core.designsystem.LocalOpenStreamSpacing
 import org.openstream.player.core.designsystem.LocalWindowLayoutMetrics
 import org.openstream.player.core.model.DeviceIdStrategy
 import org.openstream.player.data.local.DecoderPreference
+import org.openstream.player.data.local.HomeSectionConfig
+import org.openstream.player.data.local.HomeSectionId
 import org.openstream.player.data.network.DohDnsResolver
 import org.openstream.player.data.network.DohMode
 import org.openstream.player.data.repository.CatalogSourceMode
@@ -530,7 +539,170 @@ fun SettingsScreen(
                     }
                 }
 
+                // 6. Home sections constructor
+                HomeSectionsSettingsGroup(
+                    sections = state.homeSections,
+                    onToggle = viewModel::toggleHomeSection,
+                    onMoveUp = viewModel::moveHomeSectionUp,
+                    onMoveDown = viewModel::moveHomeSectionDown,
+                    onReset = viewModel::resetHomeSections
+                )
+
                 Spacer(modifier = Modifier.height(spacing.lg))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeSettingsScreen(
+    viewModel: SettingsViewModel,
+    onBack: () -> Unit
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val layoutMetrics = LocalWindowLayoutMetrics.current
+    val spacing = LocalOpenStreamSpacing.current
+
+    LaunchedEffect(Unit) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is SettingsEffect.Toast -> {
+                    Toast.makeText(context, effect.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "Настройка Главной",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Назад"
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { innerPadding ->
+        AdaptiveContentContainer(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = layoutMetrics.horizontalPadding, vertical = spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(spacing.md)
+            ) {
+                HomeSectionsSettingsGroup(
+                    sections = state.homeSections,
+                    onToggle = viewModel::toggleHomeSection,
+                    onMoveUp = viewModel::moveHomeSectionUp,
+                    onMoveDown = viewModel::moveHomeSectionDown,
+                    onReset = viewModel::resetHomeSections
+                )
+                Spacer(modifier = Modifier.height(spacing.lg))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeSectionsSettingsGroup(
+    sections: List<HomeSectionConfig>,
+    onToggle: (HomeSectionId, Boolean) -> Unit,
+    onMoveUp: (HomeSectionId) -> Unit,
+    onMoveDown: (HomeSectionId) -> Unit,
+    onReset: () -> Unit
+) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Настройка Главной",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            TextButton(onClick = onReset) {
+                Text("Сбросить порядок")
+            }
+        }
+        Surface(
+            shape = shapeTokens.card,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                sections.forEachIndexed { idx, cfg ->
+                    if (idx > 0) GroupDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = cfg.id.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (cfg.enabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        )
+                        IconButton(
+                            onClick = { onMoveUp(cfg.id) },
+                            enabled = idx > 0
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowUp,
+                                contentDescription = "Выше"
+                            )
+                        }
+                        IconButton(
+                            onClick = { onMoveDown(cfg.id) },
+                            enabled = idx < sections.lastIndex
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = "Ниже"
+                            )
+                        }
+                        Switch(
+                            checked = cfg.enabled,
+                            onCheckedChange = { onToggle(cfg.id, it) }
+                        )
+                    }
+                }
             }
         }
     }
