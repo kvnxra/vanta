@@ -29,25 +29,56 @@ class CompatJsonMapper(
     private val mirrorSelector: MirrorSelector
 ) {
     fun parseCatalogs(root: JsonElement): List<CatalogSection> {
+        val obj = root.asObj()
+        val catalogsObj = obj?.get("catalogs")?.asObj()
+        if (catalogsObj != null) {
+            return catalogsObj.entrySet().mapNotNull { (key, value) ->
+                val id = key.trim()
+                if (id.isEmpty()) return@mapNotNull null
+                val title = if (value.isJsonPrimitive) {
+                    value.asString.trim().ifEmpty { id }
+                } else {
+                    value.asObj()?.str("title", "label", "name") ?: id
+                }
+                val type = if (value.isJsonObject) {
+                    value.asObj()?.str("type", "media_type", "mediaType") ?: "all"
+                } else {
+                    "all"
+                }
+                CatalogSection(id = id, title = title, mediaType = type)
+            }
+        }
         val arr = extractArray(root, "catalogs", "items", "sections", "data")
             ?: return emptyList()
         return arr.mapNotNull { el ->
-            val obj = el.asObj() ?: return@mapNotNull null
-            val id = obj.str("id", "name", "slug", "key") ?: return@mapNotNull null
-            val title = obj.str("title", "label", "name") ?: id
-            val type = obj.str("type", "media_type", "mediaType") ?: "all"
+            val itemObj = el.asObj() ?: return@mapNotNull null
+            val id = itemObj.str("id", "name", "slug", "key") ?: return@mapNotNull null
+            val title = itemObj.str("title", "label", "name") ?: id
+            val type = itemObj.str("type", "media_type", "mediaType") ?: "all"
             CatalogSection(id = id, title = title, mediaType = type)
         }
     }
 
     fun parseMetadata(root: JsonElement): CatalogMetadata {
         val obj = root.asObj() ?: return CatalogMetadata()
-        val genres = extractArray(obj, "genres").orEmpty().mapNotNull { g ->
+        val genresEl = obj.get("genres")
+        val rawGenreElements = buildList<JsonElement> {
+            when {
+                genresEl == null || genresEl.isJsonNull -> Unit
+                genresEl.isJsonArray -> addAll(genresEl.asJsonArray)
+                genresEl.isJsonObject -> {
+                    genresEl.asJsonObject.entrySet().forEach { (_, child) ->
+                        if (child.isJsonArray) addAll(child.asJsonArray)
+                    }
+                }
+            }
+        }
+        val genres = rawGenreElements.mapNotNull { g ->
             val go = g.asObj() ?: return@mapNotNull null
             val id = go.intVal("id") ?: return@mapNotNull null
             val name = go.str("name", "title") ?: return@mapNotNull null
             GenreInfo(id, name)
-        }
+        }.distinctBy { it.id }
         val countries = extractArray(obj, "countries").orEmpty().mapNotNull { c ->
             when {
                 c.isJsonPrimitive -> {
@@ -75,8 +106,10 @@ class CompatJsonMapper(
         } ?: JsonArray()
 
         val items = arr.mapNotNull { parseCatalogItem(it.asObj() ?: return@mapNotNull null) }
-        val total = obj?.intVal("total", "count") ?: items.size
-        val hasMore = obj?.boolVal("has_more", "hasMore") ?: (items.size >= limit)
+        val total = obj?.intVal("total", "count_available", "count") ?: items.size
+        val hasMore = obj?.boolVal("has_more", "hasMore")
+            ?: obj?.takeIf { it.has("next_offset") }?.let { !it.get("next_offset").isJsonNull && items.isNotEmpty() }
+            ?: (items.size >= limit)
         return CatalogPage(items = items, total = total, hasMore = hasMore)
     }
 
@@ -89,7 +122,7 @@ class CompatJsonMapper(
             ?.take(4)?.toIntOrNull()
         val poster = resolveImageUrl(obj.str("poster", "poster_url", "posterPath", "poster_path"))
         val imdb = obj.floatVal("imdb_rating", "imdbRating", "rating_imdb")
-        val tmdb = obj.floatVal("tmdb_rating", "tmdbRating", "vote_average", "rating")
+        val tmdb = obj.floatVal("tmdb_rating", "tmdbRating", "vote_average", "weighted_rating", "rating")
         val kp = obj.floatVal("kp_rating", "kpRating", "kinopoisk_rating")
         val age = obj.intVal("age_rating", "ageRating", "age", "age_min")
             ?: obj.str("age_rating", "certification")?.filter { it.isDigit() }?.toIntOrNull()
@@ -133,7 +166,10 @@ class CompatJsonMapper(
             ?: obj.str("age_rating", "certification")?.filter { it.isDigit() }?.toIntOrNull()
         val kpId = obj.str("kp_id", "kinopoisk_id", "kpId", "kinopoiskId")
         val imdbId = obj.str("imdb_id", "imdbId")
-        val trailer = obj.str("trailer_key", "trailerKey", "trailer", "youtube_key")
+        val trailerObj = obj.get("trailer")?.asObj()
+        val trailer = trailerObj?.str("key", "youtube_key")
+            ?: trailerObj?.str("url")?.let(::extractYoutubeKey)
+            ?: obj.str("trailer_key", "trailerKey", "trailer", "youtube_key")
 
         val castArr = extractArray(obj, "cast", "actors")
             ?: extractArray(obj.get("credits"), "cast")
@@ -643,7 +679,7 @@ class CompatJsonMapper(
         val outer = personRoot.asObj() ?: JsonObject()
         val obj = outer.getAsJsonObject("person") ?: outer
         val id = obj.str("id", "person_id") ?: ""
-        val creditsArr = creditsRoot?.let { extractArray(it, "items", "credits", "cast", "movies", "results") }
+        val creditsArr = creditsRoot?.let { extractArray(it, "data", "items", "credits", "cast", "movies", "results") }
             ?: extractArray(obj, "credits", "movies")
         val credits = creditsArr.orEmpty().mapNotNull { parseCatalogItem(it.asObj() ?: return@mapNotNull null) }
 
@@ -655,7 +691,7 @@ class CompatJsonMapper(
             birthday = obj.str("birthday", "birth_date"),
             deathday = obj.str("deathday", "death_date"),
             placeOfBirth = obj.str("place_of_birth", "placeOfBirth"),
-            photoUrl = resolveImageUrl(obj.str("photo", "photo_url", "profile_path", "avatar")),
+            photoUrl = resolveImageUrl(obj.str("photo", "photo_url", "profile_url", "profile_path", "avatar")),
             knownFor = obj.str("known_for_department", "knownFor", "profession"),
             credits = credits
         )
@@ -670,8 +706,15 @@ class CompatJsonMapper(
             name = name,
             role = obj.str("job", "role", "department"),
             character = obj.str("character"),
-            photoUrl = resolveImageUrl(obj.str("photo", "photo_url", "profile_path", "avatar"))
+            photoUrl = resolveImageUrl(obj.str("photo", "photo_url", "profile_url", "profile_path", "avatar"))
         )
+    }
+
+    private fun extractYoutubeKey(url: String): String? {
+        val trimmed = url.trim()
+        val watchKey = YOUTUBE_V_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+        if (!watchKey.isNullOrBlank()) return watchKey
+        return YOUTUBE_SHORT_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
     }
 
     fun resolveImageUrl(raw: String?, size: String = "w300"): String? {
@@ -795,5 +838,7 @@ class CompatJsonMapper(
             Regex("(?:season|сезон|sezon|\\bs)\\s*[._-]?\\s*(\\d{1,2})\\b", RegexOption.IGNORE_CASE)
         private val SEASON_SUFFIX_REGEX =
             Regex("\\b(\\d{1,2})\\s*[._-]?\\s*(?:season|сезон|sezon)", RegexOption.IGNORE_CASE)
+        private val YOUTUBE_V_REGEX = Regex("[?&]v=([A-Za-z0-9_-]{6,})")
+        private val YOUTUBE_SHORT_REGEX = Regex("youtu\\.be/([A-Za-z0-9_-]{6,})")
     }
 }

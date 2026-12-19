@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.google.gson.Gson
@@ -156,6 +157,9 @@ data class AppSettings(
     val extendedTorrentsEnabled: Boolean = true,
     val dohMode: DohMode = DohMode.AUTO_RACE,
     val preferredMirror: String? = null,
+    val mirrorsSourceUrl: String = "",
+    val cachedMirrorsJson: String = "",
+    val cachedMirrorsUpdatedAt: Long = 0L,
     val deviceIdStrategy: DeviceIdStrategy = DeviceIdStrategy.PER_SESSION_UUID,
     val persistedDeviceId: String = "",
     val catalogSourceMode: CatalogSourceMode = CatalogSourceMode.COMPAT_JSON_API,
@@ -196,6 +200,9 @@ class SettingsDataStore(private val context: Context) {
                 ?.let { runCatching { DohMode.valueOf(it) }.getOrNull() }
                 ?: DohMode.AUTO_RACE,
             preferredMirror = prefs[Keys.PREFERRED_MIRROR]?.takeIf { it.isNotBlank() },
+            mirrorsSourceUrl = prefs[Keys.MIRRORS_SOURCE_URL] ?: "",
+            cachedMirrorsJson = prefs[Keys.CACHED_MIRRORS_JSON] ?: "",
+            cachedMirrorsUpdatedAt = prefs[Keys.CACHED_MIRRORS_UPDATED_AT] ?: 0L,
             deviceIdStrategy = prefs[Keys.DEVICE_ID_STRATEGY]
                 ?.let { runCatching { DeviceIdStrategy.valueOf(it) }.getOrNull() }
                 ?: DeviceIdStrategy.PER_SESSION_UUID,
@@ -233,6 +240,11 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setExtendedTorrentsEnabled(enabled: Boolean) = edit { it[Keys.EXTENDED_TORRENTS] = enabled }
     suspend fun setDohMode(mode: DohMode) = edit { it[Keys.DOH_MODE] = mode.name }
     suspend fun setPreferredMirror(host: String?) = edit { it[Keys.PREFERRED_MIRROR] = host.orEmpty() }
+    suspend fun setMirrorsSourceUrl(url: String) = edit { it[Keys.MIRRORS_SOURCE_URL] = url.trim() }
+    suspend fun saveCachedMirrors(json: String, updatedAtMs: Long) = edit {
+        it[Keys.CACHED_MIRRORS_JSON] = json
+        it[Keys.CACHED_MIRRORS_UPDATED_AT] = updatedAtMs
+    }
     suspend fun setDeviceIdStrategy(strategy: DeviceIdStrategy) = edit { it[Keys.DEVICE_ID_STRATEGY] = strategy.name }
     suspend fun setPersistedDeviceId(id: String) = edit { it[Keys.PERSISTED_DEVICE_ID] = id }
     suspend fun setCatalogSourceMode(mode: CatalogSourceMode) = edit { it[Keys.CATALOG_SOURCE] = mode.name }
@@ -393,6 +405,9 @@ class SettingsDataStore(private val context: Context) {
         val EXTENDED_TORRENTS = booleanPreferencesKey("extended_torrents")
         val DOH_MODE = stringPreferencesKey("doh_mode")
         val PREFERRED_MIRROR = stringPreferencesKey("preferred_mirror")
+        val MIRRORS_SOURCE_URL = stringPreferencesKey("mirrors_source_url")
+        val CACHED_MIRRORS_JSON = stringPreferencesKey("cached_mirrors_json")
+        val CACHED_MIRRORS_UPDATED_AT = longPreferencesKey("cached_mirrors_updated_at")
         val DEVICE_ID_STRATEGY = stringPreferencesKey("device_id_strategy")
         val PERSISTED_DEVICE_ID = stringPreferencesKey("persisted_device_id")
         val CATALOG_SOURCE = stringPreferencesKey("catalog_source")

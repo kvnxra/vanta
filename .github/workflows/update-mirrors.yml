@@ -1,0 +1,81 @@
+name: Update Seena Mirrors
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force APK re-extraction even if version unchanged'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-mirrors
+  cancel-in-progress: false
+
+jobs:
+  update-mirrors:
+    runs-on: ubuntu-latest
+    env:
+      JADX_VERSION: '1.5.6'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up JDK 17 (for jadx)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache jadx
+        id: cache-jadx
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/jadx
+          key: jadx-${{ runner.os }}-${{ env.JADX_VERSION }}
+
+      - name: Install jadx
+        if: steps.cache-jadx.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ runner.temp }}/jadx"
+          curl -fL --retry 3 --retry-delay 5 \
+            "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip" \
+            -o "${{ runner.temp }}/jadx.zip"
+          unzip -q "${{ runner.temp }}/jadx.zip" -d "${{ runner.temp }}/jadx"
+          chmod +x "${{ runner.temp }}/jadx/bin/jadx"
+          rm -f "${{ runner.temp }}/jadx.zip"
+
+      - name: Add jadx to PATH
+        run: echo "${{ runner.temp }}/jadx/bin" >> "$GITHUB_PATH"
+
+      - name: Extract and validate mirrors
+        run: |
+          ARGS="--output mirrors.json"
+          if [ "${{ inputs.force }}" = "true" ]; then
+            ARGS="$ARGS --force"
+          fi
+          python3 scripts/extract_mirrors.py $ARGS
+
+      - name: Commit updated mirrors.json if changed
+        run: |
+          if git diff --quiet -- mirrors.json && [ -z "$(git ls-files --others --exclude-standard mirrors.json)" ]; then
+            echo "mirrors.json unchanged; skipping commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mirrors.json
+          VERSION=$(python3 -c 'import json; print(json.load(open("mirrors.json")).get("version","unknown"))')
+          git commit -m "chore(mirrors): update mirrors.json (${VERSION})"
+          git push

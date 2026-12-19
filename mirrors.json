@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "version": "1.10.0",
+  "code": 11000,
+  "updated_at": "2026-12-19T14:26:46Z",
+  "api_base_url": "https://spider01.com/api",
+  "catalog_mirrors": [
+    "spider01.com",
+    "spider3.online",
+    "spider4.online",
+    "spider6.site"
+  ],
+  "rf_mirror": "spider6.site",
+  "config_hosts": [
+    "seena.tv",
+    "seena.online",
+    "seena67.online",
+    "seena.day",
+    "seena.su"
+  ],
+  "update_hosts": [
+    "seenatech.online"
+  ],
+  "config_paths": [
+    "/api/app/config",
+    "/updates/app-config.json"
+  ],
+  "release_info_path": "/updates/release-info.json",
+  "release_apk_base_path": "/updates/Seena-",
+  "static_ips": {
+    "spider01.com": [
+      "48.103.217.166"
+    ],
+    "spider3.online": [
+      "48.103.217.168"
+    ],
+    "spider4.online": [
+      "79.141.174.180"
+    ],
+    "spider6.site": [
+      "83.141.92.242"
+    ]
+  },
+  "requires_signing": false,
+  "health": {
+    "spider01.com": {
+      "ok": true,
+      "catalogs": true,
+      "person": true,
+      "credits": true,
+      "status_code": 200
+    },
+    "spider3.online": {
+      "ok": true,
+      "catalogs": true,
+      "person": true,
+      "credits": true,
+      "status_code": 200
+    },
+    "spider4.online": {
+      "ok": true,
+      "catalogs": true,
+      "person": true,
+      "credits": true,
+      "status_code": 200
+    },
+    "spider6.site": {
+      "ok": true,
+      "catalogs": true,
+      "person": true,
+      "credits": true,
+      "status_code": 200
+    }
+  }
+}

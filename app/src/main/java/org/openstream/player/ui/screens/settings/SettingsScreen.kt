@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,12 +59,15 @@ import org.openstream.player.core.model.DeviceIdStrategy
 import org.openstream.player.data.local.DecoderPreference
 import org.openstream.player.data.local.HomeSectionConfig
 import org.openstream.player.data.local.HomeSectionId
-import org.openstream.player.data.network.DohDnsResolver
 import org.openstream.player.data.network.DohMode
+import org.openstream.player.data.network.MirrorSelector
 import org.openstream.player.data.repository.CatalogSourceMode
 import org.openstream.player.data.torrserver.TorrServeStatus
 import org.openstream.player.ui.components.AdaptiveContentContainer
 import org.openstream.player.ui.components.CinematicFilterChip
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -85,6 +90,7 @@ fun SettingsScreen(
     var tmdbKeyInput by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
     var torznabUrlInput by remember(settings.torznabUrl) { mutableStateOf(settings.torznabUrl) }
     var torznabKeyInput by remember(settings.torznabApiKey) { mutableStateOf(settings.torznabApiKey) }
+    var mirrorsUrlInput by remember(settings.mirrorsSourceUrl) { mutableStateOf(settings.mirrorsSourceUrl) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -357,7 +363,7 @@ fun SettingsScreen(
                                 onClick = { viewModel.setPreferredMirror(null) },
                                 label = "Авто (Hedged)"
                             )
-                            DohDnsResolver.CATALOG_HOSTS.forEach { host ->
+                            state.availableMirrors.forEach { host ->
                                 CinematicFilterChip(
                                     selected = settings.preferredMirror == host,
                                     onClick = { viewModel.setPreferredMirror(host) },
@@ -365,6 +371,61 @@ fun SettingsScreen(
                                 )
                             }
                         }
+
+                        OutlinedTextField(
+                            value = mirrorsUrlInput,
+                            onValueChange = { mirrorsUrlInput = it },
+                            label = { Text("mirrors_source_url (опционально)") },
+                            placeholder = { Text(MirrorSelector.DEFAULT_MIRRORS_RAW_URL) },
+                            singleLine = true,
+                            shape = shapeTokens.control,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = { viewModel.refreshMirrorsNow(mirrorsUrlInput) },
+                                enabled = !state.isRefreshingMirrors,
+                                shape = shapeTokens.control,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                if (state.isRefreshingMirrors) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Text("Обновить зеркала")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    mirrorsUrlInput = ""
+                                    viewModel.resetMirrorsSourceUrl()
+                                },
+                                enabled = !state.isRefreshingMirrors,
+                                shape = shapeTokens.control,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Сбросить URL")
+                            }
+                        }
+                        val lastUpdatedText = remember(settings.cachedMirrorsUpdatedAt) {
+                            if (settings.cachedMirrorsUpdatedAt > 0L) {
+                                val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                                "Кэш mirrors.json: ${fmt.format(Date(settings.cachedMirrorsUpdatedAt))}"
+                            } else {
+                                "Кэш mirrors.json: встроенные значения по умолчанию"
+                            }
+                        }
+                        Text(
+                            text = listOfNotNull(lastUpdatedText, state.mirrorsStatusMessage).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
 
                         Text("Стратегия X-Device-Id", style = MaterialTheme.typography.titleSmall)
                         FlowRow(

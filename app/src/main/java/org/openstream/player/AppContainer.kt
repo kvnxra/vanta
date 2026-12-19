@@ -189,8 +189,18 @@ class AppContainer(context: Context) {
                 .distinctUntilChanged()
                 .collect { settings ->
                     val mirrorChanged = settings.preferredMirror != currentSettings.preferredMirror
+                    val mirrorsSourceChanged = settings.mirrorsSourceUrl != currentSettings.mirrorsSourceUrl
+                    val cachedMirrorsChanged = settings.cachedMirrorsJson != currentSettings.cachedMirrorsJson
                     currentSettings = settings
                     dnsResolver.mode = settings.dohMode
+                    if (mirrorsSourceChanged || settings.mirrorsSourceUrl.isNotBlank()) {
+                        mirrorSelector.setMirrorsSourceUrl(settings.mirrorsSourceUrl.ifBlank { null })
+                    }
+                    val cacheApplied = if (cachedMirrorsChanged && settings.cachedMirrorsJson.isNotBlank()) {
+                        mirrorSelector.applyCachedMirrorsJson(settings.cachedMirrorsJson)
+                    } else {
+                        false
+                    }
                     mirrorSelector.setPinnedMirror(settings.preferredMirror)
                     if (sessionIdProvider.strategy.value != settings.deviceIdStrategy) {
                         sessionIdProvider.setStrategy(settings.deviceIdStrategy)
@@ -200,7 +210,7 @@ class AppContainer(context: Context) {
                     } else {
                         torrServeClient.baseUrl = TorrServeEngine.LOCAL_BASE_URL
                     }
-                    if (mirrorChanged) {
+                    if (mirrorChanged || cacheApplied) {
                         compatMediaRepository.refreshApiClient()
                     }
                 }

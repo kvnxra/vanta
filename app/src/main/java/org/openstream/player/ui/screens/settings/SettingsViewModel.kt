@@ -21,6 +21,7 @@ import org.openstream.player.data.local.HomeSectionId
 import org.openstream.player.data.local.LibraryBackupManager
 import org.openstream.player.data.local.SettingsDataStore
 import org.openstream.player.data.network.DohMode
+import org.openstream.player.data.network.MirrorSelector
 import org.openstream.player.data.repository.CatalogSourceMode
 import org.openstream.player.data.repository.CompatMediaRepository
 import org.openstream.player.data.torrserver.TorrServeClient
@@ -35,7 +36,10 @@ data class SettingsUiState(
     val homeSections: List<HomeSectionConfig> = HomeSectionConfigCodec.defaultList(),
     val torrStatus: TorrServeStatus = TorrServeStatus.Stopped,
     val currentDeviceId: String = "",
-    val externalPingResult: String? = null
+    val externalPingResult: String? = null,
+    val availableMirrors: List<String> = MirrorSelector.CATALOG_MIRRORS,
+    val isRefreshingMirrors: Boolean = false,
+    val mirrorsStatusMessage: String? = null
 )
 
 sealed interface SettingsEffect {
@@ -66,13 +70,15 @@ class SettingsViewModel(
             combine(
                 settingsDataStore.settingsFlow,
                 settingsDataStore.homeSectionsFlow,
-                torrServeEngine.status
-            ) { settings, homeSections, torrStatus ->
+                torrServeEngine.status,
+                compatRepository.catalogMirrorsFlow
+            ) { settings, homeSections, torrStatus, mirrors ->
                 _uiState.value.copy(
                     settings = settings,
                     homeSections = homeSections,
                     torrStatus = torrStatus,
-                    currentDeviceId = sessionIdProvider.currentSessionId()
+                    currentDeviceId = sessionIdProvider.currentSessionId(),
+                    availableMirrors = mirrors
                 )
             }.collect { next ->
                 _uiState.value = next
@@ -177,6 +183,66 @@ class SettingsViewModel(
     fun setPreferredMirror(host: String?) = launchEdit {
         settingsDataStore.setPreferredMirror(host)
         compatRepository.refreshApiClient()
+    }
+
+    fun saveMirrorsSourceUrl(url: String) = launchEdit {
+        val clean = url.trim()
+        if (clean.isNotEmpty() &&
+            !clean.startsWith("https://", ignoreCase = true) &&
+            !clean.startsWith("http://", ignoreCase = true)
+        ) {
+            _effects.send(SettingsEffect.Toast("Укажите URL с http:// или https://"))
+            return@launchEdit
+        }
+        settingsDataStore.setMirrorsSourceUrl(clean)
+        compatRepository.applyMirrorsSourceUrl(clean.ifBlank { null })
+        _effects.send(
+            SettingsEffect.Toast(
+                if (clean.isEmpty()) "Используется адрес mirrors.json по умолчанию"
+                else "URL списка зеркал сохранён"
+            )
+        )
+    }
+
+    fun resetMirrorsSourceUrl() = launchEdit {
+        settingsDataStore.setMirrorsSourceUrl("")
+        compatRepository.applyMirrorsSourceUrl(null)
+        _effects.send(SettingsEffect.Toast("URL сброшен к значению по умолчанию"))
+    }
+
+    fun refreshMirrorsNow(sourceUrlInput: String? = null) {
+        if (_uiState.value.isRefreshingMirrors) return
+        viewModelScope.launch {
+            if (sourceUrlInput != null) {
+                val clean = sourceUrlInput.trim()
+                if (clean.isNotEmpty() &&
+                    !clean.startsWith("https://", ignoreCase = true) &&
+                    !clean.startsWith("http://", ignoreCase = true)
+                ) {
+                    _effects.send(SettingsEffect.Toast("Укажите URL с http:// или https://"))
+                    return@launch
+                }
+                if (clean != _uiState.value.settings.mirrorsSourceUrl) {
+                    settingsDataStore.setMirrorsSourceUrl(clean)
+                }
+                compatRepository.applyMirrorsSourceUrl(clean.ifBlank { null })
+            }
+            _uiState.update { it.copy(isRefreshingMirrors = true, mirrorsStatusMessage = "Обновление списка зеркал…") }
+            val result = compatRepository.refreshMirrors()
+            if (result.success) {
+                result.rawMirrorsJson?.let { raw ->
+                    settingsDataStore.saveCachedMirrors(raw, System.currentTimeMillis())
+                }
+                val signingNote = if (result.requiresSigning) " · API требует подпись" else ""
+                val msg = "Зеркал: ${result.mirrorsCount}${result.version?.let { " · v$it" }.orEmpty()}$signingNote"
+                _uiState.update { it.copy(isRefreshingMirrors = false, mirrorsStatusMessage = msg) }
+                _effects.send(SettingsEffect.Toast("Зеркала обновлены ($msg)"))
+            } else {
+                val err = result.errorMessage ?: "Не удалось обновить зеркала"
+                _uiState.update { it.copy(isRefreshingMirrors = false, mirrorsStatusMessage = err) }
+                _effects.send(SettingsEffect.Toast(err))
+            }
+        }
     }
 
     fun setDeviceIdStrategy(strategy: DeviceIdStrategy) = launchEdit {

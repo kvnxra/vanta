@@ -15,6 +15,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import com.google.gson.Gson
 import com.google.gson.JsonParser
 import org.junit.Test
 import androidx.compose.ui.unit.dp
@@ -44,6 +45,8 @@ import org.openstream.player.data.network.CompatJsonMapper
 import org.openstream.player.data.network.DohDnsResolver
 import org.openstream.player.data.network.Ipv4OnlyDns
 import org.openstream.player.data.network.MirrorSelector
+import org.openstream.player.data.network.RemoteAppConfig
+import org.openstream.player.data.network.RemoteMirrorsConfig
 import org.openstream.player.data.network.SimpleCache
 import org.openstream.player.data.repository.DirectTorrentAggregator
 import org.openstream.player.data.resolver.AllohaVeoResolver
@@ -626,5 +629,232 @@ class ProtocolUnitTests {
                 HomeSectionId.MOVIES
             )
         )
+    }
+
+    @Test
+    fun compatJsonMapper_parsesLiveCatalogsMapMetadataAndCredits() {
+        val mapper = CompatJsonMapper(MirrorSelector(DohDnsResolver()))
+
+        val catalogsJson = """
+            {
+              "catalogs": {
+                "all_movies": "Фильмы",
+                "all_tv": "Сериалы",
+                "all_cartoons": "Мультфильмы",
+                "anime_id": "Аниме",
+                "spider_top_id": "Топ паука"
+              },
+              "usage": "GET /catalog/:name или GET /api/catalog/:name — получить каталог"
+            }
+        """.trimIndent()
+        val sections = mapper.parseCatalogs(JsonParser.parseString(catalogsJson))
+        assertEquals(5, sections.size)
+        assertEquals("all_movies", sections[0].id)
+        assertEquals("Фильмы", sections[0].title)
+        assertEquals("spider_top_id", sections[4].id)
+        assertTrue(CatalogViewModel.matchesHomeSection(sections[0], HomeSectionId.MOVIES))
+        assertTrue(CatalogViewModel.matchesHomeSection(sections[1], HomeSectionId.SERIES))
+        assertTrue(CatalogViewModel.matchesHomeSection(sections[2], HomeSectionId.CARTOONS))
+        assertTrue(CatalogViewModel.matchesHomeSection(sections[3], HomeSectionId.ANIME))
+        assertTrue(CatalogViewModel.matchesHomeSection(sections[4], HomeSectionId.TOP_RATED))
+
+        val metadataJson = """
+            {
+              "catalogs": {"all_movies": "Фильмы"},
+              "genres": {
+                "movie": [
+                  {"id": 28, "name": "боевик"},
+                  {"id": 12, "name": "приключения"}
+                ],
+                "tv": [
+                  {"id": 28, "name": "боевик"},
+                  {"id": 18, "name": "драма"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val metadata = mapper.parseMetadata(JsonParser.parseString(metadataJson))
+        assertEquals(3, metadata.genres.size)
+        assertEquals(listOf(28, 12, 18), metadata.genres.map { it.id })
+
+        val personJson = """
+            {
+              "id": 34517,
+              "name": "Трей Паркер",
+              "original_name": "Trey Parker",
+              "profile_path": "/3tJe8t90lrcQzXj9cRcpW9wmj2c.jpg",
+              "known_for_department": "Writing",
+              "popularity": 3.1076
+            }
+        """.trimIndent()
+        val creditsJson = """
+            {
+              "id": 34517,
+              "count": 2,
+              "total": 32,
+              "limit": 2,
+              "offset": 0,
+              "next_offset": 2,
+              "data": [
+                {
+                  "id": 1315772,
+                  "media_type": "movie",
+                  "title": "Миньоны и монстры",
+                  "original_title": "Minions & Monsters",
+                  "release_date": "2026-06-24",
+                  "poster_url": "https://spider01.com/api/images/w300/wXYgbjPjaFW6mV1y15DQbGDen1Y.jpg",
+                  "vote_average": 7.498,
+                  "imdb_rating": 6.3,
+                  "weighted_rating": 7.2,
+                  "countries": ["US"],
+                  "age_rating": "6+"
+                },
+                {
+                  "id": 1290938,
+                  "media_type": "movie",
+                  "title": "Южный Парк: Конец ожирения",
+                  "original_title": "South Park: The End of Obesity",
+                  "release_date": "2024-05-24",
+                  "poster_path": "/uvmz9QExwxBCrhKkFah0slqMmmi.jpg",
+                  "vote_average": 7.357,
+                  "imdb_rating": 7.1,
+                  "countries": ["US"],
+                  "age_rating": "16+"
+                }
+              ]
+            }
+        """.trimIndent()
+        val person = mapper.parsePerson(
+            JsonParser.parseString(personJson),
+            JsonParser.parseString(creditsJson)
+        )
+        assertEquals("34517", person.id)
+        assertEquals("Трей Паркер", person.name)
+        assertNotNull(person.photoUrl)
+        assertEquals(2, person.credits.size)
+        assertEquals("1315772", person.credits[0].id)
+        assertEquals("Миньоны и монстры", person.credits[0].title)
+        assertEquals(2026, person.credits[0].year)
+        assertEquals("1290938", person.credits[1].id)
+    }
+
+    @Test
+    fun compatJsonMapper_parsesLiveMovieDetailsTrailerObjectAndSearchProfileUrl() {
+        val mapper = CompatJsonMapper(MirrorSelector(DohDnsResolver()))
+        val movieJson = """
+            {
+              "id": 550,
+              "media_type": "movie",
+              "title": "Бойцовский клуб",
+              "original_title": "Fight Club",
+              "release_date": "1999-10-15",
+              "runtime": 139,
+              "poster_url": "https://spider01.com/api/images/w500/66RvLrRJTm4J8l3uHXWF09AICol.jpg",
+              "backdrop_url": "https://spider01.com/api/images/w1280/c6OLXfKAk5BKeR6broC8pYiCquX.jpg",
+              "imdb_rating": 8.8,
+              "vote_average": 8.4,
+              "trailer": {
+                "key": "wPiyAoTY8Ys",
+                "site": "YouTube",
+                "url": "https://www.youtube.com/watch?v=wPiyAoTY8Ys",
+                "name": "Трейлер"
+              },
+              "cast": [
+                {
+                  "id": 819,
+                  "name": "Эдвард Нортон",
+                  "profile_path": "/8nytsqL59SFJTVYVrN72k6qkGgJ.jpg",
+                  "character": "Narrator"
+                }
+              ],
+              "directors": [
+                {
+                  "id": 7467,
+                  "name": "Дэвид Финчер",
+                  "profile_path": "/tpEczFclQZeKAiCeKZZ0adRvtfz.jpg",
+                  "job": "Director",
+                  "department": "Directing"
+                }
+              ],
+              "similar": []
+            }
+        """.trimIndent()
+        val movie = mapper.parseMovieDetails(JsonParser.parseString(movieJson), "550")
+        assertEquals("550", movie.id)
+        assertEquals("Бойцовский клуб", movie.title)
+        assertEquals("wPiyAoTY8Ys", movie.trailerKey)
+        assertEquals(1, movie.cast.size)
+        assertEquals(1, movie.directors.size)
+
+        val searchJson = """
+            {
+              "data": [],
+              "people": [
+                {
+                  "id": 34517,
+                  "name": "Трей Паркер",
+                  "profile_url": "https://spider01.com/api/images/w300/3tJe8t90lrcQzXj9cRcpW9wmj2c.jpg"
+                }
+              ]
+            }
+        """.trimIndent()
+        val search = mapper.parseSearchResults(JsonParser.parseString(searchJson))
+        assertEquals(1, search.persons.size)
+        assertTrue(search.persons[0].photoUrl.orEmpty().contains("3tJe8t90lrcQzXj9cRcpW9wmj2c.jpg"))
+    }
+
+    @Test
+    fun remoteAppConfigAndMirrorsConfig_parseSerializedNamesAndFallbackChain() {
+        val gson = Gson()
+        val appConfigJson = """
+            {
+              "ok": true,
+              "api_base_url": "https://spider01.com/api",
+              "min_version_code": 0,
+              "min_version_code_mobile": 11000,
+              "telegram_url": "https://t.me/seena_app"
+            }
+        """.trimIndent()
+        val appConfig = gson.fromJson(appConfigJson, RemoteAppConfig::class.java)
+        assertTrue(appConfig.ok)
+        assertEquals("https://spider01.com/api", appConfig.apiBase)
+        assertEquals(11000, appConfig.minVersionCodeMobile)
+        assertEquals("https://t.me/seena_app", appConfig.telegramUrl)
+
+        val mirrorsJson = """
+            {
+              "schema_version": 1,
+              "version": "1.10.0",
+              "code": 11000,
+              "api_base_url": "https://spider9.example/api",
+              "catalog_mirrors": ["spider9.example", "spider6.site"],
+              "rf_mirror": "spider6.site",
+              "config_hosts": ["seena.tv"],
+              "update_hosts": ["seenatech.online"],
+              "static_ips": {
+                "spider9.example": ["198.51.100.10"]
+              },
+              "requires_signing": false
+            }
+        """.trimIndent()
+        val parsed = gson.fromJson(mirrorsJson, RemoteMirrorsConfig::class.java)
+        assertEquals("1.10.0", parsed.version)
+        assertEquals(11000, parsed.code)
+        assertEquals("https://spider9.example/api", parsed.apiBaseUrl)
+
+        val dns = DohDnsResolver()
+        val selector = MirrorSelector(dns)
+        assertEquals(
+            listOf(
+                MirrorSelector.DEFAULT_MIRRORS_RAW_URL,
+                MirrorSelector.DEFAULT_MIRRORS_JSDELIVR_URL
+            ),
+            selector.mirrorsSourceCandidates()
+        )
+        selector.setMirrorsSourceUrl("https://vps.example.com/mirrors.json")
+        assertEquals("https://vps.example.com/mirrors.json", selector.mirrorsSourceCandidates().first())
+        assertTrue(selector.applyCachedMirrorsJson(mirrorsJson, gson))
+        assertTrue(selector.availableCatalogMirrors().contains("spider9.example"))
+        assertTrue(dns.isManagedHost("spider9.example"))
     }
 }

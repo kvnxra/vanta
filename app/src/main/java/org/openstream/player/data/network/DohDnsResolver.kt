@@ -43,6 +43,12 @@ class DohDnsResolver(context: Context? = null) : Dns {
     private val refreshing: MutableSet<String> = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
+    private var managedHosts: Set<String> = DEFAULT_OUR_HOSTS
+
+    @Volatile
+    private var staticIpsMap: Map<String, List<String>> = DEFAULT_STATIC_IPS
+
+    @Volatile
     private var systemDownAt: Long = 0L
 
     private val refresher = Executors.newSingleThreadExecutor { runnable ->
@@ -88,14 +94,40 @@ class DohDnsResolver(context: Context? = null) : Dns {
     }
 
     fun isManagedHost(host: String): Boolean =
-        OUR_HOSTS.contains(host.lowercase(Locale.ROOT))
+        managedHosts.contains(host.lowercase(Locale.ROOT))
+
+    fun updateHostsAndStaticIps(
+        catalogHosts: List<String>,
+        configHosts: List<String>,
+        updateHosts: List<String>,
+        staticIps: Map<String, List<String>>
+    ) {
+        val mergedHosts = buildSet {
+            addAll(DEFAULT_OUR_HOSTS)
+            catalogHosts.forEach { h -> h.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }?.let(::add) }
+            configHosts.forEach { h -> h.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }?.let(::add) }
+            updateHosts.forEach { h -> h.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }?.let(::add) }
+        }
+        managedHosts = mergedHosts
+
+        val mergedIps = LinkedHashMap<String, List<String>>()
+        DEFAULT_STATIC_IPS.forEach { (k, v) -> mergedIps[k.lowercase(Locale.ROOT)] = v }
+        staticIps.forEach { (rawHost, rawIps) ->
+            val host = rawHost.trim().lowercase(Locale.ROOT)
+            val cleanIps = rawIps.map { it.trim() }.filter { IP_LITERAL.matches(it) }.distinct()
+            if (host.isNotEmpty() && cleanIps.isNotEmpty()) {
+                mergedIps[host] = cleanIps
+            }
+        }
+        staticIpsMap = mergedIps
+    }
 
     override fun lookup(hostname: String): List<InetAddress> {
         val lower = hostname.lowercase(Locale.ROOT)
         if (mode == DohMode.SYSTEM_ONLY) {
             return lookupSystemOnlyWithStaticFallback(hostname, lower)
         }
-        if (!OUR_HOSTS.contains(lower)) {
+        if (!managedHosts.contains(lower)) {
             return lookupForeign(hostname, lower)
         }
         val cached = known[lower]
@@ -149,9 +181,9 @@ class DohDnsResolver(context: Context? = null) : Dns {
     private fun lookupSystemOnlyWithStaticFallback(hostname: String, lower: String): List<InetAddress> {
         return try {
             val sys = Dns.SYSTEM.lookup(hostname)
-            if (OUR_HOSTS.contains(lower)) withStatic(lower, sys) else sys
+            if (managedHosts.contains(lower)) withStatic(lower, sys) else sys
         } catch (e: UnknownHostException) {
-            val staticOnly = if (OUR_HOSTS.contains(lower)) withStatic(lower, emptyList()) else emptyList()
+            val staticOnly = if (managedHosts.contains(lower)) withStatic(lower, emptyList()) else emptyList()
             if (staticOnly.isNotEmpty()) staticOnly else throw e
         }
     }
@@ -311,7 +343,7 @@ class DohDnsResolver(context: Context? = null) : Dns {
     }
 
     private fun withStatic(host: String, ips: List<InetAddress>): List<InetAddress> {
-        val staticList = STATIC_IPS[host].orEmpty()
+        val staticList = staticIpsMap[host].orEmpty()
         if (staticList.isEmpty()) return ips
 
         val existingIps = ips.mapNotNull { it.hostAddress }.toSet()
@@ -355,7 +387,7 @@ class DohDnsResolver(context: Context? = null) : Dns {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         for ((key, value) in prefs.all) {
             val raw = value as? String ?: continue
-            if (!OUR_HOSTS.contains(key)) continue
+            if (!managedHosts.contains(key)) continue
             val parsed = raw.split(',')
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -379,25 +411,18 @@ class DohDnsResolver(context: Context? = null) : Dns {
         private val SYSTEM_FAIL_TTL_MS = TimeUnit.MINUTES.toMillis(5)
         private val IP_LITERAL = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
-        val CATALOG_HOSTS = listOf("spider4.online", "spider01.com", "spider3.online", "spider6.site")
+        val CATALOG_HOSTS = listOf("spider01.com", "spider3.online", "spider4.online", "spider6.site")
         val CONFIG_HOSTS = listOf("seena.tv", "seena.online", "seena67.online", "seena.day", "seena.su")
-        private val OUR_HOSTS = (CATALOG_HOSTS + CONFIG_HOSTS + listOf("seenatech.online"))
+        val UPDATE_HOSTS = listOf("seenatech.online")
+        private val DEFAULT_OUR_HOSTS = (CATALOG_HOSTS + CONFIG_HOSTS + UPDATE_HOSTS)
             .map { it.lowercase(Locale.ROOT) }
             .toSet()
 
-        private val STATIC_IPS: Map<String, List<String>> = mapOf(
-            "spider01.com" to listOf(
-                "185.80.52.91", "5.149.248.123", "79.141.165.90",
-                "185.80.53.44", "185.117.90.105", "185.80.54.174"
-            ),
-            "spider3.online" to listOf(
-                "5.149.249.230", "5.149.254.116", "5.149.248.125",
-                "185.80.55.154", "185.117.91.105", "185.80.52.91", "185.80.54.174"
-            ),
-            "spider4.online" to listOf(
-                "79.141.164.69", "5.149.254.120", "79.141.164.107",
-                "185.117.90.82", "185.117.91.82", "185.80.52.91", "185.80.54.174"
-            )
+        val DEFAULT_STATIC_IPS: Map<String, List<String>> = mapOf(
+            "spider01.com" to listOf("48.103.217.166"),
+            "spider3.online" to listOf("48.103.217.168"),
+            "spider4.online" to listOf("79.141.174.180"),
+            "spider6.site" to listOf("83.141.92.242")
         )
     }
 }

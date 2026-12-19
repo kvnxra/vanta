@@ -7,6 +7,9 @@ import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
@@ -26,12 +29,52 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 data class RemoteAppConfig(
-    @SerializedName(value = "apiBase", alternate = ["api_base", "resolvedApiBase"])
+    @SerializedName("ok")
+    val ok: Boolean = true,
+    @SerializedName(value = "api_base_url", alternate = ["apiBase", "api_base", "resolvedApiBase"])
     val apiBase: String? = null,
-    @SerializedName(value = "minVersionCode", alternate = ["min_version_code"])
+    @SerializedName(value = "min_version_code", alternate = ["minVersionCode"])
     val minVersionCode: Int? = null,
-    @SerializedName(value = "telegramUrl", alternate = ["telegram_url"])
+    @SerializedName(value = "min_version_code_mobile", alternate = ["minVersionCodeMobile"])
+    val minVersionCodeMobile: Int? = null,
+    @SerializedName(value = "telegram_url", alternate = ["telegramUrl"])
     val telegramUrl: String? = null
+)
+
+data class RemoteMirrorsConfig(
+    @SerializedName("schema_version")
+    val schemaVersion: Int = 1,
+    @SerializedName("version")
+    val version: String? = null,
+    @SerializedName("code")
+    val code: Int = 0,
+    @SerializedName("updated_at")
+    val updatedAt: String? = null,
+    @SerializedName("api_base_url")
+    val apiBaseUrl: String? = null,
+    @SerializedName("catalog_mirrors")
+    val catalogMirrors: List<String>? = null,
+    @SerializedName("rf_mirror")
+    val rfMirror: String? = null,
+    @SerializedName("config_hosts")
+    val configHosts: List<String>? = null,
+    @SerializedName("update_hosts")
+    val updateHosts: List<String>? = null,
+    @SerializedName("static_ips")
+    val staticIps: Map<String, List<String>>? = null,
+    @SerializedName("requires_signing")
+    val requiresSigning: Boolean = false
+)
+
+data class MirrorRefreshResult(
+    val success: Boolean,
+    val apiBase: String? = null,
+    val mirrorsCount: Int = 0,
+    val source: String = "",
+    val version: String? = null,
+    val rawMirrorsJson: String? = null,
+    val requiresSigning: Boolean = false,
+    val errorMessage: String? = null
 )
 
 class MirrorSelector(
@@ -42,16 +85,37 @@ class MirrorSelector(
     private var appContext: Context? = context?.applicationContext
 
     @Volatile
+    private var catalogMirrors: List<String> = CATALOG_MIRRORS
+
+    @Volatile
+    private var configHosts: List<String> = CONFIG_HOSTS
+
+    @Volatile
+    private var updateHosts: List<String> = UPDATE_HOSTS
+
+    @Volatile
+    private var rfMirror: String = RF_MIRROR
+
+    @Volatile
+    private var staticIps: Map<String, List<String>> = DohDnsResolver.DEFAULT_STATIC_IPS
+
+    @Volatile
     private var activeCatalogHost: String = CATALOG_MIRRORS.first()
 
     @Volatile
     private var pinnedCatalogHost: String? = null
 
     @Volatile
+    private var customMirrorsSourceUrl: String? = null
+
+    @Volatile
     private var activeConfigHost: String = CONFIG_HOSTS.first()
 
     @Volatile
     private var activeConfigHostSavedAt: Long = 0L
+
+    private val _catalogMirrorsFlow = MutableStateFlow(CATALOG_MIRRORS)
+    val catalogMirrorsFlow: StateFlow<List<String>> = _catalogMirrorsFlow.asStateFlow()
 
     private val hedgeClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
@@ -63,9 +127,22 @@ class MirrorSelector(
             .dns(dnsResolver)
             .addInterceptor(CommonHeadersInterceptor())
             .connectTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .writeTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .callTimeout(ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private val mirrorsClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(dnsResolver)
+            .addInterceptor(CommonHeadersInterceptor())
+            .connectTimeout(CONFIG_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(CONFIG_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(CONFIG_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(CONFIG_FETCH_TIMEOUT_MS + 1500L, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -79,20 +156,95 @@ class MirrorSelector(
         appContext = app
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getString(KEY_ACTIVE, null)?.trim()?.lowercase(Locale.ROOT)
-        if (!saved.isNullOrBlank() && CATALOG_MIRRORS.contains(saved)) {
+        if (!saved.isNullOrBlank() && catalogMirrors.contains(saved)) {
             activeCatalogHost = saved
         }
         if (!prefs.getBoolean(KEY_RF_APPLIED, false) && isRussia()) {
-            activeCatalogHost = RF_MIRROR
+            activeCatalogHost = rfMirror
             prefs.edit()
-                .putString(KEY_ACTIVE, RF_MIRROR)
+                .putString(KEY_ACTIVE, rfMirror)
                 .putBoolean(KEY_RF_APPLIED, true)
                 .apply()
         }
     }
 
+    fun availableCatalogMirrors(): List<String> = catalogMirrors
+
+    fun setMirrorsSourceUrl(url: String?) {
+        val clean = url?.trim()?.takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        }
+        customMirrorsSourceUrl = clean
+    }
+
+    fun mirrorsSourceCandidates(): List<String> = buildList {
+        customMirrorsSourceUrl?.let { add(it) }
+        if (!contains(DEFAULT_MIRRORS_RAW_URL)) add(DEFAULT_MIRRORS_RAW_URL)
+        if (!contains(DEFAULT_MIRRORS_JSDELIVR_URL)) add(DEFAULT_MIRRORS_JSDELIVR_URL)
+    }
+
+    fun applyCachedMirrorsJson(rawJson: String?, gson: Gson = Gson()): Boolean {
+        val body = rawJson?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val parsed = runCatching { gson.fromJson(body, RemoteMirrorsConfig::class.java) }.getOrNull()
+            ?: return false
+        return applyMirrorsConfig(parsed)
+    }
+
+    fun applyMirrorsConfig(config: RemoteMirrorsConfig): Boolean {
+        val cleanCatalog = config.catalogMirrors.orEmpty().mapNotNull(::sanitizeHost).distinct()
+        if (cleanCatalog.isEmpty()) return false
+
+        val cleanConfig = config.configHosts.orEmpty().mapNotNull(::sanitizeHost).distinct().ifEmpty { CONFIG_HOSTS }
+        val cleanUpdate = config.updateHosts.orEmpty().mapNotNull(::sanitizeHost).distinct().ifEmpty { UPDATE_HOSTS }
+        val cleanRf = config.rfMirror?.let(::sanitizeHost)?.takeIf { cleanCatalog.contains(it) }
+            ?: cleanCatalog.lastOrNull()
+            ?: RF_MIRROR
+
+        val mergedIps = LinkedHashMap<String, List<String>>()
+        DohDnsResolver.DEFAULT_STATIC_IPS.forEach { (k, v) -> mergedIps[k.lowercase(Locale.ROOT)] = v }
+        config.staticIps.orEmpty().forEach { (rawHost, rawIps) ->
+            val h = sanitizeHost(rawHost) ?: return@forEach
+            val ips = rawIps.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (ips.isNotEmpty()) mergedIps[h] = ips
+        }
+
+        val finalCatalog = buildList {
+            config.apiBaseUrl?.let(::sanitizeHost)?.let { apiHost ->
+                if (!cleanCatalog.contains(apiHost)) add(apiHost)
+            }
+            addAll(cleanCatalog)
+        }.distinct()
+
+        catalogMirrors = finalCatalog
+        configHosts = cleanConfig
+        updateHosts = cleanUpdate
+        rfMirror = cleanRf
+        staticIps = mergedIps
+        _catalogMirrorsFlow.value = finalCatalog
+
+        dnsResolver.updateHostsAndStaticIps(
+            catalogHosts = finalCatalog,
+            configHosts = cleanConfig,
+            updateHosts = cleanUpdate,
+            staticIps = mergedIps
+        )
+
+        if (pinnedCatalogHost != null && !finalCatalog.contains(pinnedCatalogHost)) {
+            pinnedCatalogHost = null
+        }
+        if (!finalCatalog.contains(activeCatalogHost)) {
+            val preferred = if (isRussia() && finalCatalog.contains(cleanRf)) cleanRf else finalCatalog.first()
+            rememberCatalogHost(preferred)
+        }
+        if (!cleanConfig.contains(activeConfigHost)) {
+            activeConfigHost = cleanConfig.first()
+            activeConfigHostSavedAt = 0L
+        }
+        return true
+    }
+
     fun setPinnedMirror(host: String?) {
-        val clean = host?.trim()?.lowercase(Locale.ROOT)?.takeIf { CATALOG_MIRRORS.contains(it) }
+        val clean = host?.let(::sanitizeHost)?.takeIf { catalogMirrors.contains(it) }
         pinnedCatalogHost = clean
         if (clean != null) {
             rememberCatalogHost(clean)
@@ -104,12 +256,13 @@ class MirrorSelector(
     fun defaultApiBase(): String = "https://${activeCatalogHost()}/api/"
 
     fun switchToNextMirror(failedHost: String? = null): String {
+        val mirrors = catalogMirrors
         val failed = (failedHost ?: activeCatalogHost()).lowercase(Locale.ROOT)
-        val idx = CATALOG_MIRRORS.indexOfFirst { it.equals(failed, ignoreCase = true) }
+        val idx = mirrors.indexOfFirst { it.equals(failed, ignoreCase = true) }
         val next = if (idx >= 0) {
-            CATALOG_MIRRORS[(idx + 1) % CATALOG_MIRRORS.size]
+            mirrors[(idx + 1) % mirrors.size]
         } else {
-            CATALOG_MIRRORS.first()
+            mirrors.first()
         }
         if (pinnedCatalogHost == null || pinnedCatalogHost.equals(failed, ignoreCase = true)) {
             rememberCatalogHost(next)
@@ -138,7 +291,7 @@ class MirrorSelector(
         val parsed = url.toHttpUrlOrNull() ?: return url
         val lowerHost = parsed.host.lowercase(Locale.ROOT)
         val target = activeCatalogHost()
-        if (!CATALOG_MIRRORS.contains(lowerHost) || parsed.host.equals(target, ignoreCase = true)) {
+        if (!catalogMirrors.contains(lowerHost) || parsed.host.equals(target, ignoreCase = true)) {
             return url
         }
         val rebuilt = parsed.newBuilder().host(target).build().toString()
@@ -148,7 +301,8 @@ class MirrorSelector(
     val catalogInterceptor: Interceptor = Interceptor { chain ->
         val request = chain.request()
         val host = request.url.host.lowercase(Locale.ROOT)
-        if (!CATALOG_MIRRORS.contains(host)) {
+        val mirrors = catalogMirrors
+        if (!mirrors.contains(host)) {
             return@Interceptor chain.proceed(request)
         }
 
@@ -156,7 +310,7 @@ class MirrorSelector(
         val startHost = pinned ?: activeCatalogHost
         val order = buildList {
             add(startHost)
-            CATALOG_MIRRORS.filterTo(this) { !it.equals(startHost, ignoreCase = true) }
+            mirrors.filterTo(this) { !it.equals(startHost, ignoreCase = true) }
         }
 
         if (pinned == null && isHedgeable(request)) {
@@ -171,7 +325,7 @@ class MirrorSelector(
             try {
                 val scopedChain = chain
                     .withConnectTimeout(ATTEMPT_TIMEOUT_INT, TimeUnit.MILLISECONDS)
-                    .withReadTimeout(ATTEMPT_TIMEOUT_INT, TimeUnit.MILLISECONDS)
+                    .withReadTimeout(READ_TIMEOUT_INT, TimeUnit.MILLISECONDS)
                     .withWriteTimeout(ATTEMPT_TIMEOUT_INT, TimeUnit.MILLISECONDS)
                 val response = scopedChain.proceed(candidateReq)
                 if (response.code < 500 || isRetryAfterJson503(response) || index >= order.lastIndex) {
@@ -329,15 +483,16 @@ class MirrorSelector(
 
     fun callConfigHosts(path: String): Response {
         val cleanPath = if (path.startsWith("/")) path else "/$path"
+        val hostsSnapshot = configHosts
         val now = System.currentTimeMillis()
-        val preferred = if (now - activeConfigHostSavedAt < CONFIG_HOST_TTL_MS) {
+        val preferred = if (now - activeConfigHostSavedAt < CONFIG_HOST_TTL_MS && hostsSnapshot.contains(activeConfigHost)) {
             activeConfigHost
         } else {
-            CONFIG_HOSTS.first()
+            hostsSnapshot.first()
         }
         val order = buildList {
             add(preferred)
-            CONFIG_HOSTS.filterTo(this) { it != preferred }
+            hostsSnapshot.filterTo(this) { it != preferred }
         }
 
         val lock = Any()
@@ -379,7 +534,7 @@ class MirrorSelector(
             }
 
             var completed = 0
-            val deadline = System.currentTimeMillis() + ATTEMPT_TIMEOUT_MS + 500L
+            val deadline = System.currentTimeMillis() + CONFIG_FETCH_TIMEOUT_MS + 500L
             while (completed < order.size) {
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining <= 0L) break
@@ -418,18 +573,122 @@ class MirrorSelector(
     }
 
     suspend fun resolveRemoteApiBase(gson: Gson = Gson()): String = withContext(Dispatchers.IO) {
-        val resolved = withTimeoutOrNull(ATTEMPT_TIMEOUT_MS + 700L) {
+        // 1. Try live bootstrap config endpoints
+        val liveResolved = withTimeoutOrNull(CONFIG_FETCH_TIMEOUT_MS + 1000L) {
             coroutineScope {
                 val primary = async { fetchRemoteApiBaseFromPath("/api/app/config", gson) }
                 val fallback = async { fetchRemoteApiBaseFromPath("/updates/app-config.json", gson) }
                 primary.await() ?: fallback.await()
             }
         }
-        if (resolved != null) {
-            ensureTrailingSlash(rewriteCatalogUrl(resolved))
-        } else {
-            ensureTrailingSlash(defaultApiBase())
+        if (liveResolved != null) {
+            registerHostFromApiBase(liveResolved)
+            return@withContext ensureTrailingSlash(liveResolved)
         }
+
+        // 2-3. Fallback chain: custom / raw.githubusercontent.com / cdn.jsdelivr.net mirrors.json
+        val remoteMirrors = fetchRemoteMirrorsJson(gson)
+        if (remoteMirrors != null) {
+            val config = remoteMirrors.config
+            applyMirrorsConfig(config)
+            val fromMirrors = config.apiBaseUrl?.trim()?.takeIf {
+                it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+            }
+            if (fromMirrors != null) {
+                return@withContext ensureTrailingSlash(fromMirrors)
+            }
+        }
+
+        ensureTrailingSlash(defaultApiBase())
+    }
+
+    suspend fun refreshMirrorsFromRemote(gson: Gson = Gson()): MirrorRefreshResult = withContext(Dispatchers.IO) {
+        val liveApiBase = withTimeoutOrNull(CONFIG_FETCH_TIMEOUT_MS + 1000L) {
+            coroutineScope {
+                val primary = async { fetchRemoteApiBaseFromPath("/api/app/config", gson) }
+                val fallback = async { fetchRemoteApiBaseFromPath("/updates/app-config.json", gson) }
+                primary.await() ?: fallback.await()
+            }
+        }
+        if (liveApiBase != null) {
+            registerHostFromApiBase(liveApiBase)
+        }
+
+        val remoteMirrors = fetchRemoteMirrorsJson(gson)
+        if (remoteMirrors != null) {
+            val (sourceUrl, rawJson, config) = remoteMirrors
+            val applied = applyMirrorsConfig(config)
+            val resolvedBase = liveApiBase
+                ?: config.apiBaseUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+                ?: defaultApiBase()
+            return@withContext MirrorRefreshResult(
+                success = applied || liveApiBase != null,
+                apiBase = ensureTrailingSlash(resolvedBase),
+                mirrorsCount = catalogMirrors.size,
+                source = if (liveApiBase != null) "config + $sourceUrl" else sourceUrl,
+                version = config.version,
+                rawMirrorsJson = if (applied) rawJson else null,
+                requiresSigning = config.requiresSigning
+            )
+        }
+
+        if (liveApiBase != null) {
+            return@withContext MirrorRefreshResult(
+                success = true,
+                apiBase = ensureTrailingSlash(liveApiBase),
+                mirrorsCount = catalogMirrors.size,
+                source = "/api/app/config"
+            )
+        }
+
+        MirrorRefreshResult(
+            success = false,
+            mirrorsCount = catalogMirrors.size,
+            errorMessage = "Не удалось получить /api/app/config и mirrors.json"
+        )
+    }
+
+    private fun registerHostFromApiBase(apiBase: String) {
+        val host = sanitizeHost(apiBase) ?: return
+        if (!catalogMirrors.contains(host)) {
+            val updated = listOf(host) + catalogMirrors
+            catalogMirrors = updated
+            _catalogMirrorsFlow.value = updated
+            dnsResolver.updateHostsAndStaticIps(
+                catalogHosts = updated,
+                configHosts = configHosts,
+                updateHosts = updateHosts,
+                staticIps = staticIps
+            )
+        }
+    }
+
+    private data class FetchedMirrorsPayload(
+        val sourceUrl: String,
+        val rawJson: String,
+        val config: RemoteMirrorsConfig
+    )
+
+    private fun fetchRemoteMirrorsJson(gson: Gson): FetchedMirrorsPayload? {
+        for (url in mirrorsSourceCandidates()) {
+            val result = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                mirrorsClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty().trim()
+                    if (body.isBlank()) return@use null
+                    val parsed = gson.fromJson(body, RemoteMirrorsConfig::class.java) ?: return@use null
+                    if (parsed.catalogMirrors.isNullOrEmpty() && parsed.apiBaseUrl.isNullOrBlank()) return@use null
+                    FetchedMirrorsPayload(sourceUrl = url, rawJson = body, config = parsed)
+                }
+            }.getOrNull()
+            if (result != null) return result
+        }
+        return null
     }
 
     private fun fetchRemoteApiBaseFromPath(path: String, gson: Gson): String? {
@@ -439,7 +698,20 @@ class MirrorSelector(
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) null else gson.fromJson(body, RemoteAppConfig::class.java)
             }
-        }.getOrNull()?.apiBase?.trim()?.takeIf { it.startsWith("http") }
+        }.getOrNull()?.apiBase?.trim()?.takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        }
+    }
+
+    private fun sanitizeHost(raw: String): String? {
+        val trimmed = raw.trim().lowercase(Locale.ROOT)
+        if (trimmed.isEmpty()) return null
+        val host = if (trimmed.contains("://")) {
+            trimmed.toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT)
+        } else {
+            trimmed.substringBefore('/').substringBefore(':').trim()
+        }
+        return host?.takeIf { it.isNotEmpty() && it.contains('.') && !it.contains(' ') }
     }
 
     private fun ensureTrailingSlash(url: String): String =
@@ -448,6 +720,7 @@ class MirrorSelector(
     private fun isHedgeable(request: Request): Boolean {
         if (!request.method.equals("GET", ignoreCase = true)) return false
         val path = request.url.encodedPath
+        if (path == "/api/veoveo/stream") return true
         return path.startsWith("/api/") &&
             !path.startsWith("/api/images/") &&
             !path.contains("stream") &&
@@ -479,15 +752,24 @@ class MirrorSelector(
         private const val PREFS = "openstream_catalog_mirrors"
         private const val KEY_ACTIVE = "active_host"
         private const val KEY_RF_APPLIED = "rf_mirror_applied"
-        private const val ATTEMPT_TIMEOUT_MS = 2800L
-        private const val ATTEMPT_TIMEOUT_INT = 2800
-        private const val HEDGE_DELAY_MS = 250L
+        private const val ATTEMPT_TIMEOUT_MS = 8000L
+        private const val ATTEMPT_TIMEOUT_INT = 8000
+        private const val READ_TIMEOUT_MS = 15000L
+        private const val READ_TIMEOUT_INT = 15000
+        private const val CALL_TIMEOUT_MS = 25000L
+        private const val CONFIG_FETCH_TIMEOUT_MS = 6000L
+        private const val HEDGE_DELAY_MS = 1000L
         private const val HEDGE_POLL_MS = 50L
         private const val CONFIG_HOST_TTL_MS = 30 * 60 * 1000L
 
         const val RF_MIRROR = "spider6.site"
-        val CATALOG_MIRRORS = listOf("spider4.online", "spider01.com", "spider3.online", RF_MIRROR)
+        val CATALOG_MIRRORS = listOf("spider01.com", "spider3.online", "spider4.online", RF_MIRROR)
         val CONFIG_HOSTS = listOf("seena.tv", "seena.online", "seena67.online", "seena.day", "seena.su")
+        val UPDATE_HOSTS = listOf("seenatech.online")
+        const val DEFAULT_MIRRORS_RAW_URL =
+            "https://raw.githubusercontent.com/kvnxra/vanta/main/mirrors.json"
+        const val DEFAULT_MIRRORS_JSDELIVR_URL =
+            "https://cdn.jsdelivr.net/gh/kvnxra/vanta@main/mirrors.json"
 
         private val RU_TIME_ZONES = setOf(
             "Europe/Moscow", "Europe/Kaliningrad", "Europe/Simferopol", "Europe/Samara",

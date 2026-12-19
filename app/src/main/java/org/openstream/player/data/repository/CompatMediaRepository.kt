@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -32,6 +33,7 @@ import org.openstream.player.data.network.CompatApiService
 import org.openstream.player.data.network.CompatJsonMapper
 import org.openstream.player.data.network.DohDnsResolver
 import org.openstream.player.data.network.DohMode
+import org.openstream.player.data.network.MirrorRefreshResult
 import org.openstream.player.data.network.MirrorSelector
 import org.openstream.player.data.network.SimpleCache
 import org.openstream.player.data.resolver.AllohaVeoResolver
@@ -167,6 +169,26 @@ class CompatMediaRepository(
             catalogsCache.clear()
             metadataCache.clear()
         }
+    }
+
+    val catalogMirrorsFlow: StateFlow<List<String>> = mirrorSelector.catalogMirrorsFlow
+
+    fun applyMirrorsSourceUrl(url: String?) {
+        mirrorSelector.setMirrorsSourceUrl(url)
+    }
+
+    suspend fun refreshMirrors(): MirrorRefreshResult = withContext(Dispatchers.IO) {
+        val result = mirrorSelector.refreshMirrorsFromRemote()
+        if (result.success) {
+            apiMutex.withLock {
+                apiBaseUrl = result.apiBase ?: mirrorSelector.defaultApiBase()
+                apiService = null
+            }
+            catalogPageCache.clear()
+            catalogsCache.clear()
+            metadataCache.clear()
+        }
+        result
     }
 
     fun refreshApiClient() {
@@ -540,8 +562,8 @@ class CompatMediaRepository(
     }
 
     companion object {
-        private const val ATTEMPT_TIMEOUT_MS = 5500L
-        private const val STREAM_TIMEOUT_MS = 8000L
+        private const val ATTEMPT_TIMEOUT_MS = 10_500L
+        private const val STREAM_TIMEOUT_MS = 12_000L
         private const val MAX_OUTER_RETRIES = 1
     }
 }

@@ -9,6 +9,7 @@
 
 # App models, network config, backup payloads, and Room entities serialized via Gson
 -keep class org.openstream.player.data.network.RemoteAppConfig { *; }
+-keep class org.openstream.player.data.network.RemoteMirrorsConfig { *; }
 -keep class org.openstream.player.data.network.dto.** { *; }
 -keep class org.openstream.player.core.model.** { *; }
 -keep class org.openstream.player.data.local.LibraryBackupPayload { *; }

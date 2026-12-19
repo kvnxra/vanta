@@ -67,7 +67,7 @@ interface CompatApiService {
         @Query("skip") skip: String? = null
     ): JsonElement
 
-    @GET("movie/{id}/torrents")
+    @GET("movie/{id}/torrents?health=2")
     suspend fun getTorrents(
         @Path("id") id: String,
         @Query("type") type: String?,
@@ -78,7 +78,7 @@ interface CompatApiService {
         @Header("X-Device-Id") deviceId: String? = null
     ): JsonElement
 
-    @GET("search/torrents")
+    @GET("search/torrents?health=2")
     suspend fun searchTorrents(
         @Query("q") q: String,
         @Query("sort") sort: String? = null,
@@ -137,10 +137,10 @@ object CompatApiFactory {
             .addInterceptor(CommonHeadersInterceptor())
             .dispatcher(dispatcher)
             .addInterceptor(mirrorSelector.catalogInterceptor)
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .writeTimeout(4, TimeUnit.SECONDS)
-            .callTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
 
