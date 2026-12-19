@@ -194,7 +194,7 @@ class CompatJsonMapper(
                 val obj = root.asJsonObject
                 obj.get("seasons")?.asObj()?.let { seasonsObj ->
                     parseEpisodeNamesMap(seasonsObj, result)
-                    if (result.isNotEmpty()) return result
+                    if (result.isNotEmpty()) return result.toList()
                 }
                 val arr = extractArray(obj, "episodes", "items", "data")
                 if (arr != null) {
@@ -203,7 +203,7 @@ class CompatJsonMapper(
                 parseEpisodeNamesMap(obj, result)
             }
         }
-        return result
+        return result.toList()
     }
 
     private fun parseEpisodeNamesMap(obj: JsonObject, out: MutableList<EpisodeNameInfo>) {
@@ -501,7 +501,7 @@ class CompatJsonMapper(
                 }
             }
         }
-        return result
+        return result.toList()
     }
 
     private fun parseTorrentObj(o: JsonObject?, fallbackSeason: Int?): TorrentEntry? {
@@ -518,8 +518,7 @@ class CompatJsonMapper(
             title.contains("TS", ignoreCase = false) ||
             title.contains("CAMRip", ignoreCase = true)
         val explicitHash = o.str("info_hash", "infoHash", "hash")
-            ?: Regex("btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})", RegexOption.IGNORE_CASE)
-                .find(link)?.groupValues?.getOrNull(1)
+            ?: BTIH_REGEX.find(link)?.groupValues?.getOrNull(1)
         val rawQuality = o.str("quality")?.let { q ->
             val num = q.toIntOrNull()
             if (num != null) "${num}p" else q
@@ -563,7 +562,7 @@ class CompatJsonMapper(
         val raw = prim.asString.trim()
         raw.toLongOrNull()?.let { return it }
         val norm = raw.replace('\u00A0', ' ').replace(',', '.')
-        val m = Regex("^([\\d.]+)\\s*([A-Za-zА-Яа-яЁё.]+)$").find(norm) ?: return null
+        val m = SIZE_REGEX.find(norm) ?: return null
         val value = m.groupValues[1].toDoubleOrNull() ?: return null
         val unit = m.groupValues[2].lowercase(Locale.ROOT).trimEnd('.')
         val mult = when {
@@ -588,8 +587,7 @@ class CompatJsonMapper(
     }
 
     private fun inferSeasonFromTitle(title: String): Int? {
-        val m = Regex("(?:season|сезон|sezon|\\bs)\\s*[._-]?\\s*(\\d{1,2})\\b", RegexOption.IGNORE_CASE).find(title)
-            ?: Regex("\\b(\\d{1,2})\\s*[._-]?\\s*(?:season|сезон|sezon)", RegexOption.IGNORE_CASE).find(title)
+        val m = SEASON_PREFIX_REGEX.find(title) ?: SEASON_SUFFIX_REGEX.find(title)
         return m?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..99 }
     }
 
@@ -789,4 +787,13 @@ class CompatJsonMapper(
     }
 
     private fun JsonArray?.orEmpty(): List<JsonElement> = this?.toList() ?: emptyList()
+
+    companion object {
+        private val BTIH_REGEX = Regex("btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})", RegexOption.IGNORE_CASE)
+        private val SIZE_REGEX = Regex("^([\\d.]+)\\s*([A-Za-zА-Яа-яЁё.]+)$")
+        private val SEASON_PREFIX_REGEX =
+            Regex("(?:season|сезон|sezon|\\bs)\\s*[._-]?\\s*(\\d{1,2})\\b", RegexOption.IGNORE_CASE)
+        private val SEASON_SUFFIX_REGEX =
+            Regex("\\b(\\d{1,2})\\s*[._-]?\\s*(?:season|сезон|sezon)", RegexOption.IGNORE_CASE)
+    }
 }

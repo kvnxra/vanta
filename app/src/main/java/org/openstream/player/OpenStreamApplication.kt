@@ -35,7 +35,8 @@ class OpenStreamApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(96L * 1024L * 1024L)
                     .build()
             }
-            .crossfade(true)
+            .allowHardware(true)
+            .crossfade(false)
             .build()
     }
 }

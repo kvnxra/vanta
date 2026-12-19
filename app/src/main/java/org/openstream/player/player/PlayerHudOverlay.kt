@@ -74,11 +74,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +109,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@Immutable
 data class PlayerTrackOption(
     val id: String,
     val groupIndex: Int,
@@ -118,6 +121,7 @@ data class PlayerTrackOption(
     val codecs: String = ""
 )
 
+@Immutable
 data class PlayerQualityOption(
     val id: String,
     val label: String,
@@ -153,15 +157,13 @@ object PlayerTrackDeduplicator {
     }
 }
 
+@Immutable
 data class PlayerUiState(
     val title: String = "",
     val year: Int? = null,
     val subtitleLine: String = "",
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = true,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
-    val bufferedPositionMs: Long = 0L,
     val isHudVisible: Boolean = true,
     val isLocked: Boolean = false,
     val isInPip: Boolean = false,
@@ -232,6 +234,8 @@ private val AUTO_HIDE_OPTIONS = listOf(3, 5, 10)
 @Composable
 fun PlayerHudOverlay(
     state: PlayerUiState,
+    positionMsProvider: () -> Long,
+    durationMsProvider: () -> Long,
     onUserInteraction: () -> Unit,
     onToggleHud: () -> Unit,
     onToggleLock: () -> Unit,
@@ -272,15 +276,8 @@ fun PlayerHudOverlay(
     var gestureMode by remember { mutableStateOf(GestureMode.NONE) }
     var gestureSeekPreviewMs by remember { mutableStateOf<Long?>(null) }
     var seekDragAccumPx by remember { mutableFloatStateOf(0f) }
-    var scrubbingPosition by remember { mutableStateOf<Float?>(null) }
-    var currentClock by remember { mutableStateOf(formatNowClock()) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            currentClock = formatNowClock()
-            delay(10_000L)
-        }
-    }
+    val latestPositionProvider by rememberUpdatedState(positionMsProvider)
+    val latestDurationProvider by rememberUpdatedState(durationMsProvider)
 
     LaunchedEffect(activeModal) {
         onModalVisibilityChange(activeModal != PlayerOverlayModal.NONE)
@@ -290,7 +287,7 @@ fun PlayerHudOverlay(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
-            .pointerInput(state.isLocked, state.gesturesEnabled, state.durationMs, state.positionMs) {
+            .pointerInput(state.isLocked, state.gesturesEnabled) {
                 detectTapGestures(
                     onTap = { onToggleHud() },
                     onDoubleTap = { offset ->
@@ -304,7 +301,7 @@ fun PlayerHudOverlay(
                     }
                 )
             }
-            .pointerInput(state.isLocked, state.gesturesEnabled, state.durationMs) {
+            .pointerInput(state.isLocked, state.gesturesEnabled) {
                 if (state.isLocked || !state.gesturesEnabled) return@pointerInput
                 detectDragGestures(
                     onDragStart = {
@@ -339,7 +336,8 @@ fun PlayerHudOverlay(
                             GestureMode.SEEK -> {
                                 seekDragAccumPx += dragAmount.x
                                 val deltaMs = ((seekDragAccumPx / containerSize.width.coerceAtLeast(1)) * 120_000f).toLong()
-                                val target = (state.positionMs + deltaMs).coerceIn(0L, state.durationMs.coerceAtLeast(0L))
+                                val target = (latestPositionProvider() + deltaMs)
+                                    .coerceIn(0L, latestDurationProvider().coerceAtLeast(0L))
                                 gestureSeekPreviewMs = target
                             }
                             GestureMode.BRIGHTNESS -> {
@@ -366,21 +364,13 @@ fun PlayerHudOverlay(
 
         // Persistent clock overlay when alwaysShowClock == true and HUD hidden/locked
         if (state.alwaysShowClock && (!state.isHudVisible || state.isLocked)) {
-            Surface(
+            PlayerClockBadge(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(top = 12.dp, end = 16.dp),
-                shape = shapeTokens.badge,
-                color = semanticColors.playerOverlaySurface
-            ) {
-                Text(
-                    text = currentClock,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+                verticalPadding = 5.dp
+            )
         }
 
         // Gesture feedback pill
@@ -563,17 +553,7 @@ fun PlayerHudOverlay(
                                 onToggleOrientation()
                             }
                         )
-                        Surface(
-                            shape = shapeTokens.badge,
-                            color = semanticColors.playerOverlaySurface
-                        ) {
-                            Text(
-                                text = currentClock,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                        PlayerClockBadge(verticalPadding = 6.dp)
                     }
 
                     // Center controls: -10s, Play/Pause, +10s
@@ -690,46 +670,13 @@ fun PlayerHudOverlay(
 
                         Spacer(modifier = Modifier.height(4.dp))
 
-                        // Timeline
-                        val durationFloat = state.durationMs.coerceAtLeast(1L).toFloat()
-                        val displayPos = scrubbingPosition?.toLong() ?: state.positionMs
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = formatDuration(displayPos),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Slider(
-                                value = (scrubbingPosition ?: state.positionMs.toFloat()).coerceIn(0f, durationFloat),
-                                onValueChange = {
-                                    onUserInteraction()
-                                    scrubbingPosition = it
-                                },
-                                onValueChangeFinished = {
-                                    onUserInteraction()
-                                    scrubbingPosition?.let { onSeekTo(it.toLong()) }
-                                    scrubbingPosition = null
-                                },
-                                valueRange = 0f..durationFloat,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 10.dp),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                                )
-                            )
-                            Text(
-                                text = formatDuration(state.durationMs),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        // Isolated timeline composable: position/duration reads recompose only this bar.
+                        PlayerTimelineBar(
+                            positionMsProvider = positionMsProvider,
+                            durationMsProvider = durationMsProvider,
+                            onUserInteraction = onUserInteraction,
+                            onSeekTo = onSeekTo
+                        )
 
                         // Compact bottom control bar
                         Row(
@@ -899,7 +846,11 @@ fun PlayerHudOverlay(
                             )
                         } else {
                             LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
-                                itemsIndexed(state.qualities) { _, q ->
+                                itemsIndexed(
+                                    items = state.qualities,
+                                    key = { idx, q -> "${q.id}_$idx" },
+                                    contentType = { _, _ -> "quality_row" }
+                                ) { _, q ->
                                     SheetSelectRow(
                                         title = q.label,
                                         selected = q.isSelected,
@@ -924,7 +875,11 @@ fun PlayerHudOverlay(
                             )
                         } else {
                             LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
-                                itemsIndexed(state.audioTracks) { _, track ->
+                                itemsIndexed(
+                                    items = state.audioTracks,
+                                    key = { idx, t -> "${t.id}_$idx" },
+                                    contentType = { _, _ -> "audio_row" }
+                                ) { _, track ->
                                     val sub = buildList {
                                         if (track.language.isNotBlank()) add(track.language.uppercase())
                                         val ch = formatChannelLayout(track.channelCount)
@@ -946,7 +901,7 @@ fun PlayerHudOverlay(
                     PlayerOverlayModal.SUBTITLES -> {
                         SheetHeader("Субтитры")
                         LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
-                            item {
+                            item(key = "subs_off", contentType = "subtitle_row") {
                                 SheetSelectRow(
                                     title = "Выключены",
                                     selected = state.subtitleTracks.none { it.isSelected },
@@ -956,7 +911,11 @@ fun PlayerHudOverlay(
                                     }
                                 )
                             }
-                            itemsIndexed(state.subtitleTracks) { _, sub ->
+                            itemsIndexed(
+                                items = state.subtitleTracks,
+                                key = { idx, sub -> "${sub.id}_$idx" },
+                                contentType = { _, _ -> "subtitle_row" }
+                            ) { _, sub ->
                                 SheetSelectRow(
                                     title = sub.label,
                                     selected = sub.isSelected,
@@ -972,7 +931,11 @@ fun PlayerHudOverlay(
                     PlayerOverlayModal.EPISODES -> {
                         SheetHeader("Выбор серии")
                         LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
-                            itemsIndexed(state.episodes) { idx, ep ->
+                            itemsIndexed(
+                                items = state.episodes,
+                                key = { idx, ep -> "pep_${ep.season}_${ep.episode}_$idx" },
+                                contentType = { _, _ -> "episode_row" }
+                            ) { idx, ep ->
                                 SheetSelectRow(
                                     title = "S${ep.season} E${ep.episode} — ${ep.title.ifBlank { "Серия ${ep.episode}" }}",
                                     selected = idx == state.currentEpisodeIndex,
@@ -989,6 +952,87 @@ fun PlayerHudOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerClockBadge(
+    modifier: Modifier = Modifier,
+    verticalPadding: androidx.compose.ui.unit.Dp = 6.dp
+) {
+    val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    var currentClock by remember { mutableStateOf(formatNowClock()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentClock = formatNowClock()
+            delay(10_000L)
+        }
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = shapeTokens.badge,
+        color = semanticColors.playerOverlaySurface
+    ) {
+        Text(
+            text = currentClock,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = verticalPadding),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun PlayerTimelineBar(
+    positionMsProvider: () -> Long,
+    durationMsProvider: () -> Long,
+    onUserInteraction: () -> Unit,
+    onSeekTo: (Long) -> Unit
+) {
+    var scrubbingPosition by remember { mutableStateOf<Float?>(null) }
+    val positionMs = positionMsProvider()
+    val durationMs = durationMsProvider()
+    val durationFloat = durationMs.coerceAtLeast(1L).toFloat()
+    val displayPos = scrubbingPosition?.toLong() ?: positionMs
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = formatDuration(displayPos),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Slider(
+            value = (scrubbingPosition ?: positionMs.toFloat()).coerceIn(0f, durationFloat),
+            onValueChange = {
+                onUserInteraction()
+                scrubbingPosition = it
+            },
+            onValueChangeFinished = {
+                onUserInteraction()
+                scrubbingPosition?.let { onSeekTo(it.toLong()) }
+                scrubbingPosition = null
+            },
+            valueRange = 0f..durationFloat,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 10.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+            )
+        )
+        Text(
+            text = formatDuration(durationMs),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

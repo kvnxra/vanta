@@ -1,7 +1,10 @@
 package org.openstream.player.ui.screens.search
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.openstream.player.core.model.CatalogFilter
 import org.openstream.player.core.model.CatalogItem
 import org.openstream.player.core.model.CatalogMetadata
@@ -22,10 +26,12 @@ import org.openstream.player.data.local.LibraryDao
 import org.openstream.player.data.local.SearchHistoryEntity
 import org.openstream.player.data.local.SettingsDataStore
 import org.openstream.player.data.offline.OfflineDownloader
+import org.openstream.player.data.repository.DirectTorrentAggregator
 import org.openstream.player.data.repository.MediaRepository
 import org.openstream.player.data.torrserver.TorrServeManager
 import org.openstream.player.player.PlayerLaunchRequest
 
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val history: List<SearchHistoryEntity> = emptyList(),
@@ -53,6 +59,7 @@ sealed interface SearchEffect {
 
 class SearchViewModel(
     private val repository: MediaRepository,
+    private val directTorrentAggregator: DirectTorrentAggregator,
     private val libraryDao: LibraryDao,
     private val settingsDataStore: SettingsDataStore,
     private val torrServeManager: TorrServeManager,
@@ -65,10 +72,13 @@ class SearchViewModel(
     private val _effects = Channel<SearchEffect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()
 
+    private var searchJob: Job? = null
+    private var filterJob: Job? = null
+
     init {
         viewModelScope.launch {
             libraryDao.observeSearchHistory().collect { items ->
-                _uiState.update { it.copy(history = items) }
+                _uiState.update { it.copy(history = items.toList()) }
             }
         }
         viewModelScope.launch {
@@ -133,9 +143,11 @@ class SearchViewModel(
     fun submitSearch(overrideQuery: String? = null) {
         val q = (overrideQuery ?: _uiState.value.query).trim()
         if (q.isEmpty()) return
+        searchJob?.cancel()
+        filterJob?.cancel()
         _uiState.update { it.copy(query = q, isSearching = true, errorMessage = null, hasSearched = true) }
 
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             libraryDao.upsertSearchQuery(SearchHistoryEntity(q, System.currentTimeMillis()))
             val settings = settingsDataStore.settingsFlow.first()
             val catalogDeferred = async {
@@ -147,16 +159,32 @@ class SearchViewModel(
 
             val catRes = catalogDeferred.await()
             val torrRes = torrentDeferred.await()
+            val curSnapshot = _uiState.value
+
+            val (raw, filteredMovies, persons, dedupedTorrents) = withContext(Dispatchers.Default) {
+                val bundle = catRes.getOrNull()
+                val rawList = bundle?.movies.orEmpty().distinctBy { "${it.mediaType.apiValue}_${it.id}" }.toList()
+                val filteredList = applyLocalFilterAndSort(
+                    rawList,
+                    curSnapshot.filter,
+                    curSnapshot.selectedMediaType,
+                    curSnapshot.metadata
+                )
+                val personsList = bundle?.persons.orEmpty().distinctBy { it.id }.toList()
+                val mergedTorrents = directTorrentAggregator.mergeAndDeduplicate(
+                    entries = torrRes.getOrDefault(emptyList()),
+                    excludeCamRip = settings.hideScreenOnly
+                ).toList()
+                SearchComputedResult(rawList, filteredList, personsList, mergedTorrents)
+            }
 
             _uiState.update { cur ->
-                val bundle = catRes.getOrNull()
-                val raw = bundle?.movies.orEmpty()
                 cur.copy(
                     isSearching = false,
                     rawMovies = raw,
-                    movies = applyLocalFilterAndSort(raw, cur.filter, cur.selectedMediaType, cur.metadata),
-                    persons = bundle?.persons.orEmpty(),
-                    torrents = torrRes.getOrDefault(emptyList()),
+                    movies = filteredMovies,
+                    persons = persons,
+                    torrents = dedupedTorrents,
                     errorMessage = catRes.exceptionOrNull()?.message
                 )
             }
@@ -164,32 +192,35 @@ class SearchViewModel(
     }
 
     fun selectMediaType(type: MediaType?) {
-        _uiState.update { cur ->
-            cur.copy(
-                selectedMediaType = type,
-                movies = applyLocalFilterAndSort(cur.rawMovies, cur.filter, type, cur.metadata)
-            )
-        }
+        _uiState.update { it.copy(selectedMediaType = type) }
+        recomputeFilteredMovies()
     }
 
     fun applyFilter(filter: CatalogFilter) {
-        _uiState.update { cur ->
-            cur.copy(
-                filter = filter,
-                movies = applyLocalFilterAndSort(cur.rawMovies, filter, cur.selectedMediaType, cur.metadata)
-            )
-        }
+        _uiState.update { it.copy(filter = filter) }
+        recomputeFilteredMovies()
     }
 
     fun resetFilter() {
         val cur = _uiState.value
         val reset = CatalogFilter(ageMin = cur.filter.ageMin)
-        _uiState.update {
-            it.copy(
-                filter = reset,
-                selectedMediaType = null,
-                movies = applyLocalFilterAndSort(it.rawMovies, reset, null, it.metadata)
-            )
+        _uiState.update { it.copy(filter = reset, selectedMediaType = null) }
+        recomputeFilteredMovies()
+    }
+
+    private fun recomputeFilteredMovies() {
+        val snapshot = _uiState.value
+        filterJob?.cancel()
+        filterJob = viewModelScope.launch {
+            val filtered = withContext(Dispatchers.Default) {
+                applyLocalFilterAndSort(
+                    snapshot.rawMovies,
+                    snapshot.filter,
+                    snapshot.selectedMediaType,
+                    snapshot.metadata
+                )
+            }
+            _uiState.update { it.copy(movies = filtered) }
         }
     }
 
@@ -218,7 +249,7 @@ class SearchViewModel(
 
     fun playTorrent(torrent: TorrentEntry) {
         viewModelScope.launch {
-            val ready = torrServeManager.ensureReady()
+            val ready = withContext(Dispatchers.IO) { torrServeManager.ensureReady() }
             if (ready.isFailure) {
                 _effects.send(SearchEffect.Toast(ready.exceptionOrNull()?.message ?: "TorrServer недоступен"))
                 return@launch
@@ -278,9 +309,16 @@ class SearchViewModel(
         }
 
         return when (filter.sort) {
-            "rating" -> filtered.sortedByDescending { it.displayRating(filter.ratingSource) ?: 0f }
-            "year" -> filtered.sortedByDescending { it.year ?: 0 }
-            else -> filtered
+            "rating" -> filtered.sortedByDescending { it.displayRating(filter.ratingSource) ?: 0f }.toList()
+            "year" -> filtered.sortedByDescending { it.year ?: 0 }.toList()
+            else -> filtered.toList()
         }
     }
+
+    private data class SearchComputedResult(
+        val rawMovies: List<CatalogItem>,
+        val filteredMovies: List<CatalogItem>,
+        val persons: List<PersonCreditBrief>,
+        val torrents: List<TorrentEntry>
+    )
 }

@@ -1,8 +1,10 @@
 package org.openstream.player.ui.screens.catalog
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -40,6 +43,7 @@ private data class CatalogReloadTrigger(
     val dohMode: DohMode
 )
 
+@Immutable
 data class ContinueWatchingEntry(
     val movieId: String,
     val mediaType: String,
@@ -48,14 +52,17 @@ data class ContinueWatchingEntry(
     val year: Int?,
     val imdbRating: Float?,
     val progressRatio: Float?,
-    val subtitleLabel: String?
+    val subtitleLabel: String?,
+    val catalogItem: CatalogItem
 )
 
+@Immutable
 data class CatalogSectionRail(
     val section: CatalogSection,
     val items: List<CatalogItem>
 )
 
+@Immutable
 data class CatalogUiState(
     val sections: List<CatalogSection> = emptyList(),
     val selectedSectionId: String = "",
@@ -114,18 +121,20 @@ class CatalogViewModel(
                 val progressByMovie = progressList.groupBy { it.movieId }
                 val entries = history.take(12).map { item ->
                     buildContinueEntry(item, progressByMovie[item.movieId].orEmpty())
-                }
+                }.toList()
                 entries to favIds
-            }.collect { (entries, favIds) ->
-                currentFavoriteIds = favIds
-                _uiState.update { cur ->
-                    val featuredId = cur.featuredItem?.id
-                    cur.copy(
-                        continueWatching = entries,
-                        isFeaturedFavorite = featuredId != null && favIds.contains(featuredId)
-                    )
-                }
             }
+                .flowOn(Dispatchers.Default)
+                .collect { (entries, favIds) ->
+                    currentFavoriteIds = favIds
+                    _uiState.update { cur ->
+                        val featuredId = cur.featuredItem?.id
+                        cur.copy(
+                            continueWatching = entries,
+                            isFeaturedFavorite = featuredId != null && favIds.contains(featuredId)
+                        )
+                    }
+                }
         }
     }
 
@@ -209,10 +218,10 @@ class CatalogViewModel(
                             offset = 0,
                             filter = railFilter
                         ).getOrNull()
-                        val items = page?.items.orEmpty()
+                        val items = page?.items.orEmpty().distinctBy { it.id }.toList()
                         if (items.isNotEmpty()) CatalogSectionRail(section, items) else null
                     }
-                }.awaitAll().filterNotNull()
+                }.awaitAll().filterNotNull().toList()
             }
 
             val firstRail = loadedRails.firstOrNull()
@@ -351,7 +360,11 @@ class CatalogViewModel(
         ).fold(
             onSuccess = { page ->
                 _uiState.update { cur ->
-                    val merged = if (reset) page.items else (cur.items + page.items).distinctBy { it.id }
+                    val merged = if (reset) {
+                        page.items.distinctBy { it.id }.toList()
+                    } else {
+                        (cur.items + page.items).distinctBy { it.id }.toList()
+                    }
                     cur.copy(
                         items = merged,
                         isLoading = false,
@@ -414,7 +427,15 @@ class CatalogViewModel(
             year = history.year,
             imdbRating = history.imdbRating,
             progressRatio = ratio,
-            subtitleLabel = subtitle
+            subtitleLabel = subtitle,
+            catalogItem = CatalogItem(
+                id = history.movieId,
+                title = history.title,
+                mediaType = MediaType.fromRaw(history.mediaType),
+                year = history.year,
+                posterUrl = history.posterUrl,
+                imdbRating = history.imdbRating
+            )
         )
     }
 

@@ -92,20 +92,20 @@ class CompatMediaRepository(
         }
     }
 
-    private suspend fun <T> withMirrorRetry(block: suspend (CompatApiService) -> T): T {
-        val maxAttempts = MirrorSelector.CATALOG_MIRRORS.size.coerceAtLeast(1)
+    private suspend fun <T> withMirrorRetry(block: suspend (CompatApiService) -> T): T = withContext(Dispatchers.IO) {
         var currentApi = ensureApi()
         var lastError: Throwable? = null
-        for (attempt in 0 until maxAttempts) {
+        // MirrorSelector.catalogInterceptor already races mirrors in parallel; allow 1 fast retry on reset/timeout.
+        for (attempt in 0..MAX_OUTER_RETRIES) {
             val activeHost = mirrorSelector.activeCatalogHost()
             try {
-                return withTimeout(ATTEMPT_TIMEOUT_MS) {
+                return@withContext withTimeout(ATTEMPT_TIMEOUT_MS) {
                     block(currentApi)
                 }
             } catch (e: CancellationException) {
                 if (e is kotlinx.coroutines.TimeoutCancellationException) {
                     lastError = e
-                    if (attempt < maxAttempts - 1) {
+                    if (attempt < MAX_OUTER_RETRIES) {
                         currentApi = rotateMirrorAndRecreateApi(activeHost)
                         continue
                     }
@@ -113,7 +113,7 @@ class CompatMediaRepository(
                 throw e
             } catch (t: Throwable) {
                 lastError = t
-                if (attempt < maxAttempts - 1 && mirrorSelector.isResetOrTimeoutError(t)) {
+                if (attempt < MAX_OUTER_RETRIES && mirrorSelector.isResetOrTimeoutError(t)) {
                     currentApi = rotateMirrorAndRecreateApi(activeHost)
                     continue
                 }
@@ -163,10 +163,12 @@ class CompatMediaRepository(
         catalogsCache.clear()
     }
 
-    override suspend fun getCatalogs(): Result<List<CatalogSection>> = safeRunCatching {
-        catalogsCache.getOrPut("catalogs", keep = { it.isNotEmpty() }) {
-            val raw = withMirrorRetry { it.getCatalogs() }
-            mapper.parseCatalogs(raw)
+    override suspend fun getCatalogs(): Result<List<CatalogSection>> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            catalogsCache.getOrPut("catalogs", keep = { it.isNotEmpty() }) {
+                val raw = withMirrorRetry { it.getCatalogs() }
+                withContext(Dispatchers.Default) { mapper.parseCatalogs(raw).toList() }
+            }
         }
     }
 
@@ -185,33 +187,38 @@ class CompatMediaRepository(
         limit: Int,
         offset: Int,
         filter: CatalogFilter
-    ): Result<CatalogPage> = safeRunCatching {
-        val key = "$name|$limit|$offset|$filter"
-        catalogPageCache.getOrPut(key, keep = { it.items.isNotEmpty() }) {
-            val raw = withMirrorRetry { api ->
-                api.getCatalog(
-                    name = name,
-                    limit = limit,
-                    offset = offset,
-                    sort = filter.sort,
-                    yearFrom = filter.yearFrom,
-                    yearTo = filter.yearTo,
-                    ratingFrom = filter.ratingFrom,
-                    ratingTo = filter.ratingTo,
-                    countries = filter.countries.takeIf { it.isNotEmpty() }?.joinToString(","),
-                    countriesExclude = filter.countriesExclude.takeIf { it.isNotEmpty() }?.joinToString(","),
-                    genreIds = filter.genreIds.takeIf { it.isNotEmpty() }?.joinToString(","),
-                    ageMin = filter.ageMin,
-                    ratingSource = filter.ratingSource
-                )
+    ): Result<CatalogPage> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            val key = "$name|$limit|$offset|$filter"
+            catalogPageCache.getOrPut(key, keep = { it.items.isNotEmpty() }) {
+                val raw = withMirrorRetry { api ->
+                    api.getCatalog(
+                        name = name,
+                        limit = limit,
+                        offset = offset,
+                        sort = filter.sort,
+                        yearFrom = filter.yearFrom,
+                        yearTo = filter.yearTo,
+                        ratingFrom = filter.ratingFrom,
+                        ratingTo = filter.ratingTo,
+                        countries = filter.countries.takeIf { it.isNotEmpty() }?.joinToString(","),
+                        countriesExclude = filter.countriesExclude.takeIf { it.isNotEmpty() }?.joinToString(","),
+                        genreIds = filter.genreIds.takeIf { it.isNotEmpty() }?.joinToString(","),
+                        ageMin = filter.ageMin,
+                        ratingSource = filter.ratingSource
+                    )
+                }
+                withContext(Dispatchers.Default) { mapper.parseCatalogPage(raw, limit) }
             }
-            mapper.parseCatalogPage(raw, limit)
         }
     }
 
-    override suspend fun getCatalogMetadata(): Result<CatalogMetadata> = safeRunCatching {
-        metadataCache.getOrPut("metadata", keep = { it.genres.isNotEmpty() || it.countries.isNotEmpty() }) {
-            mapper.parseMetadata(withMirrorRetry { it.getMetadata() })
+    override suspend fun getCatalogMetadata(): Result<CatalogMetadata> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            metadataCache.getOrPut("metadata", keep = { it.genres.isNotEmpty() || it.countries.isNotEmpty() }) {
+                val raw = withMirrorRetry { it.getMetadata() }
+                withContext(Dispatchers.Default) { mapper.parseMetadata(raw) }
+            }
         }
     }
 
@@ -220,28 +227,34 @@ class CompatMediaRepository(
         limit: Int,
         offset: Int,
         ageMin: Int?
-    ): Result<SearchResultBundle> = safeRunCatching {
-        val raw = withMirrorRetry { it.search(q = query, limit = limit, offset = offset, ageMin = ageMin) }
-        mapper.parseSearchResults(raw)
+    ): Result<SearchResultBundle> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            val raw = withMirrorRetry { it.search(q = query, limit = limit, offset = offset, ageMin = ageMin) }
+            withContext(Dispatchers.Default) { mapper.parseSearchResults(raw) }
+        }
     }
 
     override suspend fun searchTorrents(
         query: String,
         sort: String?,
         includeScreen: Boolean
-    ): Result<List<TorrentEntry>> = safeRunCatching {
-        val raw = withMirrorRetry { api ->
-            api.searchTorrents(
-                q = query,
-                sort = sort,
-                quality = null,
-                includeScreen = if (includeScreen) 1 else 0,
-                premium = if (extendedTorrentsProvider()) true else null,
-                deviceId = sessionIdProvider.currentSessionId()
-            )
-        }
-        mapper.parseTorrents(raw).let { list ->
-            if (includeScreen) list else list.filterNot { it.isScreen }
+    ): Result<List<TorrentEntry>> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            val raw = withMirrorRetry { api ->
+                api.searchTorrents(
+                    q = query,
+                    sort = sort,
+                    quality = null,
+                    includeScreen = if (includeScreen) 1 else 0,
+                    premium = if (extendedTorrentsProvider()) true else null,
+                    deviceId = sessionIdProvider.currentSessionId()
+                )
+            }
+            withContext(Dispatchers.Default) {
+                mapper.parseTorrents(raw).let { list ->
+                    if (includeScreen) list.toList() else list.filterNot { it.isScreen }.toList()
+                }
+            }
         }
     }
 
@@ -249,21 +262,28 @@ class CompatMediaRepository(
         id: String,
         type: String?,
         countView: Int
-    ): Result<MovieDetails> = safeRunCatching {
-        val key = "$id|${type.orEmpty()}"
-        movieCache.getOrPut(key) {
-            val raw = withMirrorRetry { it.getMovie(id = id, type = type, countView = countView) }
-            val embeddedSources = mapper.parseMovieVideoSources(raw)
-            if (embeddedSources.voices.isNotEmpty() || embeddedSources.seasons.isNotEmpty()) {
-                movieSourcesCache.put(key, embeddedSources)
+    ): Result<MovieDetails> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            val key = "$id|${type.orEmpty()}"
+            movieCache.getOrPut(key) {
+                val raw = withMirrorRetry { it.getMovie(id = id, type = type, countView = countView) }
+                withContext(Dispatchers.Default) {
+                    val embeddedSources = mapper.parseMovieVideoSources(raw)
+                    if (embeddedSources.voices.isNotEmpty() || embeddedSources.seasons.isNotEmpty()) {
+                        movieSourcesCache.put(key, embeddedSources)
+                    }
+                    mapper.parseMovieDetails(raw, id)
+                }
             }
-            mapper.parseMovieDetails(raw, id)
         }
     }
 
-    override suspend fun getEpisodeNames(id: String): Result<List<EpisodeNameInfo>> = safeRunCatching {
-        episodeNamesCache.getOrPut(id) {
-            mapper.parseEpisodeNames(withMirrorRetry { it.getEpisodeNames(id) })
+    override suspend fun getEpisodeNames(id: String): Result<List<EpisodeNameInfo>> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            episodeNamesCache.getOrPut(id) {
+                val raw = withMirrorRetry { it.getEpisodeNames(id) }
+                withContext(Dispatchers.Default) { mapper.parseEpisodeNames(raw).toList() }
+            }
         }
     }
 
@@ -274,56 +294,58 @@ class CompatMediaRepository(
         kpId: String?,
         imdbId: String?,
         includeAlloha: Boolean
-    ): Result<VideoSourcesBundle> = safeRunCatching {
-        val cacheKey = "$movieId|${type.orEmpty()}|$isSeries|${kpId.orEmpty()}|${imdbId.orEmpty()}|$includeAlloha"
-        videoSourcesCache.getOrPut(cacheKey) {
-            coroutineScope {
-                val movieKey = "$movieId|${type.orEmpty()}"
-                val movieSourcesDeferred = async {
-                    movieSourcesCache.getIfValid(movieKey) ?: runCatching {
-                        val rawMovie = withMirrorRetry { it.getMovie(id = movieId, type = type, countView = 0) }
-                        mapper.parseMovieVideoSources(rawMovie).also { parsed ->
-                            if (parsed.voices.isNotEmpty() || parsed.seasons.isNotEmpty()) {
-                                movieSourcesCache.put(movieKey, parsed)
+    ): Result<VideoSourcesBundle> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            val cacheKey = "$movieId|${type.orEmpty()}|$isSeries|${kpId.orEmpty()}|${imdbId.orEmpty()}|$includeAlloha"
+            videoSourcesCache.getOrPut(cacheKey) {
+                coroutineScope {
+                    val movieKey = "$movieId|${type.orEmpty()}"
+                    val movieSourcesDeferred = async {
+                        movieSourcesCache.getIfValid(movieKey) ?: runCatching {
+                            val rawMovie = withMirrorRetry { it.getMovie(id = movieId, type = type, countView = 0) }
+                            withContext(Dispatchers.Default) {
+                                mapper.parseMovieVideoSources(rawMovie).also { parsed ->
+                                    if (parsed.voices.isNotEmpty() || parsed.seasons.isNotEmpty()) {
+                                        movieSourcesCache.put(movieKey, parsed)
+                                    }
+                                }
                             }
-                        }
-                    }.getOrNull()
-                }
-                val baseDeferred = async {
-                    runCatching {
-                        val rawVs = withMirrorRetry { it.getVideoSources() }
-                        mapper.parseVideoSources(rawVs)
-                    }.getOrNull()
-                }
-                val allohaDeferred = if (includeAlloha) {
-                    async {
-                        runCatching {
-                            fetchAllohaCatalogBundle(movieId = movieId, type = type, recheck = false)
                         }.getOrNull()
                     }
-                } else {
-                    null
-                }
-                val collapsDeferred = async {
-                    val lookupId = kpId?.takeIf { it.isNotBlank() } ?: imdbId?.takeIf { it.isNotBlank() }
-                    if (lookupId != null) {
-                        withContext(Dispatchers.IO) {
-                            runCatching { collapsResolver.catalog(lookupId, isSeries) }.getOrNull()
+                    val baseDeferred = async {
+                        runCatching {
+                            val rawVs = withMirrorRetry { it.getVideoSources() }
+                            withContext(Dispatchers.Default) { mapper.parseVideoSources(rawVs) }
+                        }.getOrNull()
+                    }
+                    val allohaDeferred = if (includeAlloha) {
+                        async {
+                            runCatching {
+                                fetchAllohaCatalogBundle(movieId = movieId, type = type, recheck = false)
+                            }.getOrNull()
                         }
                     } else {
                         null
                     }
-                }
+                    val collapsDeferred = async {
+                        val lookupId = kpId?.takeIf { it.isNotBlank() } ?: imdbId?.takeIf { it.isNotBlank() }
+                        if (lookupId != null) {
+                            runCatching { collapsResolver.catalog(lookupId, isSeries) }.getOrNull()
+                        } else {
+                            null
+                        }
+                    }
 
-                mergeBundles(
-                    listOfNotNull(
+                    val collected = listOfNotNull(
                         movieSourcesDeferred.await(),
                         baseDeferred.await(),
                         allohaDeferred?.await(),
                         collapsDeferred.await()
-                    ),
-                    isSeries = isSeries
-                )
+                    )
+                    withContext(Dispatchers.Default) {
+                        mergeBundles(collected, isSeries = isSeries)
+                    }
+                }
             }
         }
     }
@@ -352,16 +374,16 @@ class CompatMediaRepository(
         }
 
         val mergedSeasons = seasonMap.keys.sorted().map { sNum ->
-            val eps = seasonMap[sNum].orEmpty().values.sortedBy { it.episode }
+            val eps = seasonMap[sNum].orEmpty().values.sortedBy { it.episode }.toList()
             StreamSeasonOption(
                 season = sNum,
                 title = "Сезон $sNum",
                 episodes = eps
             )
-        }
+        }.toList()
 
         return VideoSourcesBundle(
-            voices = mergedVoices,
+            voices = mergedVoices.toList(),
             seasons = mergedSeasons,
             isSeries = isSeries || mergedSeasons.isNotEmpty(),
             hasLockedAlloha = bundles.any { it.hasLockedAlloha },
@@ -399,7 +421,9 @@ class CompatMediaRepository(
                 return null
             }
             if (resp.isSuccessful) {
-                return resp.body()?.let { mapper.parseAllohaCatalog(it) }
+                return resp.body()?.let { body ->
+                    withContext(Dispatchers.Default) { mapper.parseAllohaCatalog(body) }
+                }
             }
             return null
         }
@@ -412,38 +436,49 @@ class CompatMediaRepository(
         sort: String?,
         quality: String?,
         includeScreen: Boolean
-    ): Result<List<TorrentEntry>> = safeRunCatching {
-        val raw = withMirrorRetry { api ->
-            api.getTorrents(
-                id = movieId,
-                type = type,
-                sort = sort,
-                quality = quality,
-                includeScreen = if (includeScreen) 1 else 0,
-                premium = if (extendedTorrentsProvider()) true else null,
-                deviceId = sessionIdProvider.currentSessionId()
-            )
+    ): Result<List<TorrentEntry>> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            val raw = withMirrorRetry { api ->
+                api.getTorrents(
+                    id = movieId,
+                    type = type,
+                    sort = sort,
+                    quality = quality,
+                    includeScreen = if (includeScreen) 1 else 0,
+                    premium = if (extendedTorrentsProvider()) true else null,
+                    deviceId = sessionIdProvider.currentSessionId()
+                )
+            }
+            withContext(Dispatchers.Default) {
+                val list = mapper.parseTorrents(raw)
+                if (includeScreen) list.toList() else list.filterNot { it.isScreen }.toList()
+            }
         }
-        val list = mapper.parseTorrents(raw)
-        if (includeScreen) list else list.filterNot { it.isScreen }
     }
 
-    suspend fun getScreenOnlyIds(): Set<String> {
-        return runCatching {
+    suspend fun getScreenOnlyIds(): Set<String> = withContext(Dispatchers.IO) {
+        runCatching {
             screenOnlyCache.getOrPut("screen_only") {
-                mapper.parseScreenOnlyIds(withMirrorRetry { it.getScreenOnly() })
+                val raw = withMirrorRetry { it.getScreenOnly() }
+                withContext(Dispatchers.Default) { mapper.parseScreenOnlyIds(raw) }
             }
         }.getOrDefault(emptySet())
     }
 
-    override suspend fun getPerson(personId: String): Result<PersonDetails> = safeRunCatching {
-        personCache.getOrPut(personId) {
-            coroutineScope {
-                val personDeferred = async { withMirrorRetry { it.getPerson(personId) } }
-                val creditsDeferred = async {
-                    runCatching { withMirrorRetry { it.getPersonCredits(personId) } }.getOrNull()
+    override suspend fun getPerson(personId: String): Result<PersonDetails> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            personCache.getOrPut(personId) {
+                coroutineScope {
+                    val personDeferred = async { withMirrorRetry { it.getPerson(personId) } }
+                    val creditsDeferred = async {
+                        runCatching { withMirrorRetry { it.getPersonCredits(personId) } }.getOrNull()
+                    }
+                    val personRaw = personDeferred.await()
+                    val creditsRaw = creditsDeferred.await()
+                    withContext(Dispatchers.Default) {
+                        mapper.parsePerson(personRaw, creditsRaw)
+                    }
                 }
-                mapper.parsePerson(personDeferred.await(), creditsDeferred.await())
             }
         }
     }
@@ -453,44 +488,47 @@ class CompatMediaRepository(
         forceRefresh: Boolean,
         qualityLabel: String?,
         staleLink: Boolean
-    ): Result<ResolvedStream> = safeRunCatching {
-        ensureApi()
-        val maxAttempts = MirrorSelector.CATALOG_MIRRORS.size.coerceAtLeast(1)
-        var lastErr: Throwable? = null
-        for (attempt in 0 until maxAttempts) {
-            val activeHost = mirrorSelector.activeCatalogHost()
-            try {
-                return@safeRunCatching withTimeout(ATTEMPT_TIMEOUT_MS * 2) {
-                    streamResolver.resolve(
-                        apiBase = apiBaseUrl,
-                        playbackKey = playbackKey,
-                        forceRefresh = forceRefresh,
-                        qualityLabel = qualityLabel,
-                        staleLink = staleLink
-                    )
-                }
-            } catch (ce: CancellationException) {
-                if (ce is kotlinx.coroutines.TimeoutCancellationException) {
-                    lastErr = ce
-                    if (attempt < maxAttempts - 1) {
+    ): Result<ResolvedStream> = withContext(Dispatchers.IO) {
+        safeRunCatching {
+            ensureApi()
+            var lastErr: Throwable? = null
+            for (attempt in 0..MAX_OUTER_RETRIES) {
+                val activeHost = mirrorSelector.activeCatalogHost()
+                try {
+                    return@safeRunCatching withTimeout(STREAM_TIMEOUT_MS) {
+                        streamResolver.resolve(
+                            apiBase = apiBaseUrl,
+                            playbackKey = playbackKey,
+                            forceRefresh = forceRefresh,
+                            qualityLabel = qualityLabel,
+                            staleLink = staleLink
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    if (ce is kotlinx.coroutines.TimeoutCancellationException) {
+                        lastErr = ce
+                        if (attempt < MAX_OUTER_RETRIES) {
+                            rotateMirrorAndRecreateApi(activeHost)
+                            continue
+                        }
+                    }
+                    throw ce
+                } catch (t: Throwable) {
+                    lastErr = t
+                    if (attempt < MAX_OUTER_RETRIES && mirrorSelector.isResetOrTimeoutError(t)) {
                         rotateMirrorAndRecreateApi(activeHost)
                         continue
                     }
+                    throw t
                 }
-                throw ce
-            } catch (t: Throwable) {
-                lastErr = t
-                if (attempt < maxAttempts - 1 && mirrorSelector.isResetOrTimeoutError(t)) {
-                    rotateMirrorAndRecreateApi(activeHost)
-                    continue
-                }
-                throw t
             }
+            throw lastErr ?: IllegalStateException("Поток недоступен")
         }
-        throw lastErr ?: IllegalStateException("Поток недоступен")
     }
 
     companion object {
-        private const val ATTEMPT_TIMEOUT_MS = 4000L
+        private const val ATTEMPT_TIMEOUT_MS = 5500L
+        private const val STREAM_TIMEOUT_MS = 8000L
+        private const val MAX_OUTER_RETRIES = 1
     }
 }

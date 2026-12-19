@@ -71,6 +71,10 @@ class OfflineDownloader(
         return result
     }
 
+    suspend fun listStorageVolumesAsync(): List<StorageVolumeInfo> = withContext(Dispatchers.IO) {
+        listStorageVolumes()
+    }
+
     fun hasRoomToStart(targetDir: File, isRemovable: Boolean = false): Boolean {
         val reserve = if (isRemovable) RESERVE_REMOVABLE_BYTES else RESERVE_INTERNAL_BYTES
         return freeBytes(targetDir) > reserve
@@ -87,11 +91,11 @@ class OfflineDownloader(
         playbackKey: String,
         sourceType: DownloadSourceType = DownloadSourceType.STREAM,
         storageDir: File? = null
-    ): Result<OfflineDownloadEntity> {
+    ): Result<OfflineDownloadEntity> = withContext(Dispatchers.IO) {
         val dir = storageDir ?: listStorageVolumes().first().dir
         val removable = runCatching { Environment.isExternalStorageRemovable(dir) }.getOrDefault(false)
         if (!hasRoomToStart(dir, removable)) {
-            return Result.failure(IllegalStateException("Недостаточно свободного места на накопителе"))
+            return@withContext Result.failure(IllegalStateException("Недостаточно свободного места на накопителе"))
         }
 
         val id = buildTaskId(movieId, season, episode, playbackKey)
@@ -111,7 +115,7 @@ class OfflineDownloader(
         )
         dao.upsert(entity)
         OfflineDownloadWorker.start(context)
-        return Result.success(entity)
+        Result.success(entity)
     }
 
     suspend fun retry(entity: OfflineDownloadEntity) {

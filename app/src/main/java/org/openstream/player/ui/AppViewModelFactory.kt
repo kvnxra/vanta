@@ -32,6 +32,7 @@ class AppViewModelFactory(
             modelClass.isAssignableFrom(SearchViewModel::class.java) ->
                 SearchViewModel(
                     repository = container.mediaRepository,
+                    directTorrentAggregator = container.directTorrentAggregator,
                     libraryDao = container.libraryDao,
                     settingsDataStore = container.settingsDataStore,
                     torrServeManager = container.torrServeManager,

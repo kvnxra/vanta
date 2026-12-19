@@ -117,7 +117,7 @@ class TmdbTorznabMediaRepository(
                 parseTmdbItem(o, MediaType.fromRaw(mt))?.let { movies.add(it) }
             }
         }
-        SearchResultBundle(movies = movies, persons = persons)
+        SearchResultBundle(movies = movies.toList(), persons = persons.toList())
     }
 
     override suspend fun searchTorrents(
@@ -355,7 +355,7 @@ class TmdbTorznabMediaRepository(
             }
             event = parser.next()
         }
-        return entries
+        return entries.toList()
     }
 
     private fun tmdbImage(path: String?, size: String): String? {

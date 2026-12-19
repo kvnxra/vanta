@@ -5,7 +5,10 @@ import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dispatcher
@@ -337,44 +340,106 @@ class MirrorSelector(
             CONFIG_HOSTS.filterTo(this) { it != preferred }
         }
 
+        val lock = Any()
+        var closed = false
+        val queue = LinkedBlockingQueue<Pair<String, Result<Response>>>()
+        val activeCalls = LinkedHashMap<String, Call>()
+        var fallbackServerError: Response? = null
+        var fallbackHost: String? = null
+        var winningHost: String? = null
         var lastError: IOException? = null
-        for (host in order) {
-            val req = Request.Builder()
-                .url("https://$host$cleanPath")
-                .get()
-                .build()
-            try {
-                val response = hedgeClient.newCall(req).execute()
-                if (response.code < 500) {
-                    activeConfigHost = host
-                    activeConfigHostSavedAt = System.currentTimeMillis()
-                    return response
-                }
-                response.close()
-            } catch (e: IOException) {
-                lastError = e
+
+        try {
+            for (host in order) {
+                val req = Request.Builder()
+                    .url("https://$host$cleanPath")
+                    .get()
+                    .build()
+                val call = hedgeClient.newCall(req)
+                activeCalls[host] = call
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        synchronized(lock) {
+                            if (!closed) queue.put(host to Result.failure(e))
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        var shouldClose = false
+                        synchronized(lock) {
+                            if (!closed) {
+                                queue.put(host to Result.success(response))
+                            } else {
+                                shouldClose = true
+                            }
+                        }
+                        if (shouldClose) response.close()
+                    }
+                })
             }
+
+            var completed = 0
+            val deadline = System.currentTimeMillis() + ATTEMPT_TIMEOUT_MS + 500L
+            while (completed < order.size) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) break
+                val item = queue.poll(remaining.coerceAtMost(HEDGE_POLL_MS), TimeUnit.MILLISECONDS)
+                    ?: continue
+                completed++
+                val (host, result) = item
+                val response = result.getOrNull()
+                if (response != null) {
+                    if (response.code < 500) {
+                        activeConfigHost = host
+                        activeConfigHostSavedAt = System.currentTimeMillis()
+                        fallbackServerError?.close()
+                        winningHost = host
+                        cleanupHedgeCalls(lock, queue, activeCalls, winner = host) { closed = true }
+                        return response
+                    }
+                    fallbackServerError?.close()
+                    fallbackServerError = response
+                    fallbackHost = host
+                } else {
+                    val ex = result.exceptionOrNull()
+                    lastError = ex as? IOException ?: IOException(ex)
+                }
+            }
+
+            fallbackServerError?.let {
+                winningHost = fallbackHost
+                cleanupHedgeCalls(lock, queue, activeCalls, winner = fallbackHost) { closed = true }
+                return it
+            }
+            throw lastError ?: IOException("All config hosts failed for $cleanPath")
+        } finally {
+            cleanupHedgeCalls(lock, queue, activeCalls, winner = winningHost) { closed = true }
         }
-        throw lastError ?: IOException("All config hosts failed for $cleanPath")
     }
 
     suspend fun resolveRemoteApiBase(gson: Gson = Gson()): String = withContext(Dispatchers.IO) {
-        val paths = listOf("/api/app/config", "/updates/app-config.json")
-        for (path in paths) {
-            val parsed = runCatching {
-                callConfigHosts(path).use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty()
-                    if (body.isBlank()) null else gson.fromJson(body, RemoteAppConfig::class.java)
-                }
-            }.getOrNull()
-
-            val base = parsed?.apiBase?.trim()?.takeIf { it.startsWith("http") }
-            if (base != null) {
-                return@withContext ensureTrailingSlash(rewriteCatalogUrl(base))
+        val resolved = withTimeoutOrNull(ATTEMPT_TIMEOUT_MS + 700L) {
+            coroutineScope {
+                val primary = async { fetchRemoteApiBaseFromPath("/api/app/config", gson) }
+                val fallback = async { fetchRemoteApiBaseFromPath("/updates/app-config.json", gson) }
+                primary.await() ?: fallback.await()
             }
         }
-        ensureTrailingSlash(defaultApiBase())
+        if (resolved != null) {
+            ensureTrailingSlash(rewriteCatalogUrl(resolved))
+        } else {
+            ensureTrailingSlash(defaultApiBase())
+        }
+    }
+
+    private fun fetchRemoteApiBaseFromPath(path: String, gson: Gson): String? {
+        return runCatching {
+            callConfigHosts(path).use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) null else gson.fromJson(body, RemoteAppConfig::class.java)
+            }
+        }.getOrNull()?.apiBase?.trim()?.takeIf { it.startsWith("http") }
     }
 
     private fun ensureTrailingSlash(url: String): String =
@@ -414,10 +479,10 @@ class MirrorSelector(
         private const val PREFS = "openstream_catalog_mirrors"
         private const val KEY_ACTIVE = "active_host"
         private const val KEY_RF_APPLIED = "rf_mirror_applied"
-        private const val ATTEMPT_TIMEOUT_MS = 4000L
-        private const val ATTEMPT_TIMEOUT_INT = 4000
-        private const val HEDGE_DELAY_MS = 1800L
-        private const val HEDGE_POLL_MS = 150L
+        private const val ATTEMPT_TIMEOUT_MS = 2800L
+        private const val ATTEMPT_TIMEOUT_INT = 2800
+        private const val HEDGE_DELAY_MS = 250L
+        private const val HEDGE_POLL_MS = 50L
         private const val CONFIG_HOST_TTL_MS = 30 * 60 * 1000L
 
         const val RF_MIRROR = "spider6.site"

@@ -1,19 +1,26 @@
 package org.openstream.player.ui.screens.detail
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.openstream.player.core.model.EpisodeNameInfo
 import org.openstream.player.core.model.MediaType
 import org.openstream.player.core.model.MovieDetails
+import org.openstream.player.core.model.PersonCreditBrief
 import org.openstream.player.core.model.SessionIdProvider
 import org.openstream.player.core.model.StreamEpisodeOption
 import org.openstream.player.core.model.StreamFallbackException
@@ -36,6 +43,7 @@ import org.openstream.player.ui.components.StreamErrorNotice
 import java.util.Locale
 import java.util.UUID
 
+@Immutable
 data class SourcePickerState(
     val headerTitle: String,
     val subtitle: String? = null,
@@ -45,9 +53,11 @@ data class SourcePickerState(
     val lastPlayedVoiceKey: String? = null
 )
 
+@Immutable
 data class MovieDetailUiState(
     val isLoading: Boolean = true,
     val movie: MovieDetails? = null,
+    val people: List<PersonCreditBrief> = emptyList(),
     val sources: VideoSourcesBundle = VideoSourcesBundle(),
     val torrents: List<TorrentEntry> = emptyList(),
     val torrentSearchQuery: String = "",
@@ -101,6 +111,9 @@ class MovieDetailViewModel(
     private val _effects = Channel<MovieDetailEffect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()
 
+    private var torrentSearchJob: Job? = null
+    private var toggleScreenJob: Job? = null
+
     init {
         observeLocalState()
         loadAll()
@@ -118,25 +131,33 @@ class MovieDetailViewModel(
             }
         }
         viewModelScope.launch {
-            libraryDao.observeFolders().collect { folders ->
-                _uiState.update { it.copy(folders = folders) }
-            }
-        }
-        viewModelScope.launch {
-            libraryDao.observeEpisodeWatches(movieId).collect { list ->
-                _uiState.update { cur ->
-                    cur.copy(watchedEpisodeKeys = list.map { "${it.season}|${it.episode}" }.toSet())
+            libraryDao.observeFolders()
+                .map { it.toList() }
+                .flowOn(Dispatchers.Default)
+                .collect { folders ->
+                    _uiState.update { it.copy(folders = folders) }
                 }
-            }
         }
         viewModelScope.launch {
-            libraryDao.observeProgressForMovie(movieId).collect { list ->
-                val map = list.mapNotNull { p ->
-                    if (p.durationMs <= 0L) null
-                    else "${p.season}|${p.episode}" to (p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f)
-                }.toMap()
-                _uiState.update { it.copy(episodeProgressRatios = map) }
-            }
+            libraryDao.observeEpisodeWatches(movieId)
+                .map { list -> list.map { "${it.season}|${it.episode}" }.toSet() }
+                .flowOn(Dispatchers.Default)
+                .collect { keys ->
+                    _uiState.update { cur -> cur.copy(watchedEpisodeKeys = keys) }
+                }
+        }
+        viewModelScope.launch {
+            libraryDao.observeProgressForMovie(movieId)
+                .map { list ->
+                    list.mapNotNull { p ->
+                        if (p.durationMs <= 0L) null
+                        else "${p.season}|${p.episode}" to (p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f)
+                    }.toMap()
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { map ->
+                    _uiState.update { it.copy(episodeProgressRatios = map) }
+                }
         }
         viewModelScope.launch {
             settingsDataStore.settingsFlow.collect { s ->
@@ -187,22 +208,26 @@ class MovieDetailViewModel(
                     compatTorrents = rawTorrents,
                     query = query,
                     includeScreen = !settings.hideScreenOnly
-                ).items
+                ).items.toList()
             }
 
             val rawSources = sourcesDeferred.await()
             val epNames = epNamesDeferred.await()
             val torrents = torrentsDeferred.await()
-            val mergedSources = normalizeAndMergeSources(rawSources, epNames)
+            val (mergedSources, people) = withContext(Dispatchers.Default) {
+                normalizeAndMergeSources(rawSources, epNames) to
+                    (details.directors + details.cast).distinctBy { it.id }.toList()
+            }
             val initialTorrentQuery = details.originalTitle?.takeIf { it.isNotBlank() } ?: details.title
-            val launchedTorrents = settingsDataStore.getLaunchedTorrents(movieId)
-            val lastTorrent = settingsDataStore.getLastTorrentKey(movieId)
-            val lastRootVoice = settingsDataStore.getLastVoiceKey(movieId, 0, 0)
+            val launchedTorrents = settingsDataStore.getLaunchedTorrentsAsync(movieId)
+            val lastTorrent = settingsDataStore.getLastTorrentKeyAsync(movieId)
+            val lastRootVoice = settingsDataStore.getLastVoiceKeyAsync(movieId, 0, 0)
 
             _uiState.update { cur ->
                 cur.copy(
                     isLoading = false,
                     movie = details,
+                    people = people,
                     sources = mergedSources,
                     torrents = torrents,
                     torrentSearchQuery = cur.torrentSearchQuery.ifBlank { initialTorrentQuery },
@@ -263,17 +288,20 @@ class MovieDetailViewModel(
         val state = _uiState.value
         val movie = state.movie ?: return
         if (state.sources.voices.isNotEmpty()) {
-            _uiState.update {
-                it.copy(
-                    streamErrorNotice = null,
-                    activeSourcePicker = SourcePickerState(
-                        headerTitle = movie.title,
-                        voices = state.sources.voices,
-                        season = 0,
-                        episode = 0,
-                        lastPlayedVoiceKey = settingsDataStore.getLastVoiceKey(movie.id, 0, 0)
+            viewModelScope.launch {
+                val lastKey = settingsDataStore.getLastVoiceKeyAsync(movie.id, 0, 0)
+                _uiState.update {
+                    it.copy(
+                        streamErrorNotice = null,
+                        activeSourcePicker = SourcePickerState(
+                            headerTitle = movie.title,
+                            voices = state.sources.voices.toList(),
+                            season = 0,
+                            episode = 0,
+                            lastPlayedVoiceKey = lastKey
+                        )
                     )
-                )
+                }
             }
             return
         }
@@ -287,26 +315,31 @@ class MovieDetailViewModel(
 
     fun openEpisodeSourcePicker(episode: StreamEpisodeOption) {
         val movie = _uiState.value.movie ?: return
-        val epSub = episode.title.trim().takeIf {
-            it.isNotBlank() &&
-                !it.equals("Серия ${episode.episode}", ignoreCase = true) &&
-                !it.equals("${episode.episode} серия", ignoreCase = true)
-        }
-        val voices = StreamVoiceGrouping.groupVoices(
-            episode.voices.map { v -> v.copy(season = episode.season, episode = episode.episode) }
-        )
-        _uiState.update {
-            it.copy(
-                streamErrorNotice = null,
-                activeSourcePicker = SourcePickerState(
-                    headerTitle = "${movie.title} / Сезон ${episode.season} / Серия ${episode.episode}",
-                    subtitle = epSub,
-                    voices = voices,
-                    season = episode.season,
-                    episode = episode.episode,
-                    lastPlayedVoiceKey = settingsDataStore.getLastVoiceKey(movie.id, episode.season, episode.episode)
+        viewModelScope.launch {
+            val epSub = episode.title.trim().takeIf {
+                it.isNotBlank() &&
+                    !it.equals("Серия ${episode.episode}", ignoreCase = true) &&
+                    !it.equals("${episode.episode} серия", ignoreCase = true)
+            }
+            val voices = withContext(Dispatchers.Default) {
+                StreamVoiceGrouping.groupVoices(
+                    episode.voices.map { v -> v.copy(season = episode.season, episode = episode.episode) }
+                ).toList()
+            }
+            val lastKey = settingsDataStore.getLastVoiceKeyAsync(movie.id, episode.season, episode.episode)
+            _uiState.update {
+                it.copy(
+                    streamErrorNotice = null,
+                    activeSourcePicker = SourcePickerState(
+                        headerTitle = "${movie.title} / Сезон ${episode.season} / Серия ${episode.episode}",
+                        subtitle = epSub,
+                        voices = voices,
+                        season = episode.season,
+                        episode = episode.episode,
+                        lastPlayedVoiceKey = lastKey
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -316,22 +349,24 @@ class MovieDetailViewModel(
 
     fun continueEpisode(episode: StreamEpisodeOption) {
         val movie = _uiState.value.movie ?: return
-        val lastKey = settingsDataStore.getLastVoiceKey(movie.id, episode.season, episode.episode)
-        val matched = if (!lastKey.isNullOrBlank()) {
-            episode.voices.firstOrNull { v ->
-                voiceIdentity(v) == lastKey ||
-                    v.playbackKey == lastKey ||
-                    v.qualityPlaybackKeys.values.any { it == lastKey }
+        viewModelScope.launch {
+            val lastKey = settingsDataStore.getLastVoiceKeyAsync(movie.id, episode.season, episode.episode)
+            val matched = if (!lastKey.isNullOrBlank()) {
+                episode.voices.firstOrNull { v ->
+                    voiceIdentity(v) == lastKey ||
+                        v.playbackKey == lastKey ||
+                        v.qualityPlaybackKeys.values.any { it == lastKey }
+                }
+            } else null
+            val voice = matched
+                ?: episode.voices.firstOrNull { !it.isLocked }
+                ?: episode.voices.firstOrNull()
+            if (voice == null) {
+                _effects.send(MovieDetailEffect.Toast("Нет доступных озвучек для серии"))
+                return@launch
             }
-        } else null
-        val voice = matched
-            ?: episode.voices.firstOrNull { !it.isLocked }
-            ?: episode.voices.firstOrNull()
-        if (voice == null) {
-            viewModelScope.launch { _effects.send(MovieDetailEffect.Toast("Нет доступных озвучек для серии")) }
-            return
+            playVoice(voice.copy(season = episode.season, episode = episode.episode))
         }
-        playVoice(voice.copy(season = episode.season, episode = episode.episode))
     }
 
     fun toggleFavorite(folderId: String = FavoriteItemEntity.DEFAULT_FOLDER_ID) {
@@ -384,7 +419,8 @@ class MovieDetailViewModel(
         val movie = _uiState.value.movie ?: return
         val query = (overrideQuery ?: _uiState.value.torrentSearchQuery).trim()
             .ifBlank { movie.originalTitle?.takeIf { it.isNotBlank() } ?: movie.title }
-        viewModelScope.launch {
+        torrentSearchJob?.cancel()
+        torrentSearchJob = viewModelScope.launch {
             _uiState.update { it.copy(isSearchingTorrents = true, torrentSearchQuery = query) }
             val hideScreen = _uiState.value.hideScreenOnly
             val baseTorrents = repository.searchTorrents(
@@ -395,7 +431,7 @@ class MovieDetailViewModel(
                 compatTorrents = baseTorrents,
                 query = query,
                 includeScreen = !hideScreen
-            ).items
+            ).items.toList()
             _uiState.update {
                 it.copy(
                     isSearchingTorrents = false,
@@ -406,7 +442,8 @@ class MovieDetailViewModel(
     }
 
     fun toggleHideScreenOnly(hide: Boolean) {
-        viewModelScope.launch {
+        toggleScreenJob?.cancel()
+        toggleScreenJob = viewModelScope.launch {
             settingsDataStore.setHideScreenOnly(hide)
             val movie = _uiState.value.movie ?: return@launch
             val rawTorrents = repository.getTorrents(
@@ -421,22 +458,16 @@ class MovieDetailViewModel(
                 compatTorrents = rawTorrents,
                 query = query,
                 includeScreen = !hide
-            ).items
+            ).items.toList()
             _uiState.update { it.copy(torrents = aggregated) }
         }
     }
 
     fun onTorrentsTabOpened() {
+        // Lazy TorrServer start: only check availability without launching the process on tab open.
         viewModelScope.launch {
-            val result = torrServeManager.ensureLocalAutoStartIfConfigured() ?: return@launch
-            result.fold(
-                onSuccess = {
-                    _uiState.update { it.copy(torrServerWarning = null) }
-                },
-                onFailure = { err ->
-                    _uiState.update { it.copy(torrServerWarning = err.message) }
-                }
-            )
+            val warning = torrServeManager.checkLocalAvailabilityWithoutStart()
+            _uiState.update { it.copy(torrServerWarning = warning) }
         }
     }
 
@@ -448,7 +479,6 @@ class MovieDetailViewModel(
         val episode = voice.episode ?: 0
 
         val identity = voiceIdentity(voice)
-        settingsDataStore.saveLastVoiceKey(movie.id, season, episode, identity)
         _uiState.update { cur ->
             cur.copy(
                 lastRootVoiceKey = if (season == 0 && episode == 0) identity else cur.lastRootVoiceKey,
@@ -457,6 +487,7 @@ class MovieDetailViewModel(
         }
 
         viewModelScope.launch {
+            settingsDataStore.saveLastVoiceKeyAsync(movie.id, season, episode, identity)
             _uiState.update { it.copy(isResolvingStream = true, streamErrorNotice = null) }
             val res = repository.resolveStream(
                 playbackKey = effectivePlaybackKey,
@@ -568,7 +599,7 @@ class MovieDetailViewModel(
         val movie = _uiState.value.movie ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isResolvingStream = true, torrServerWarning = null) }
-            val ready = torrServeManager.ensureReady()
+            val ready = withContext(Dispatchers.IO) { torrServeManager.ensureReady() }
             if (ready.isFailure) {
                 val msg = ready.exceptionOrNull()?.message ?: "TorrServer недоступен"
                 _uiState.update { it.copy(isResolvingStream = false, torrServerWarning = msg) }
@@ -578,10 +609,10 @@ class MovieDetailViewModel(
 
             val tKey = torrent.infoHash?.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
                 ?: torrent.magnetOrUrl.trim()
-            settingsDataStore.markTorrentLaunched(movie.id, tKey)
+            val updatedKeys = settingsDataStore.markTorrentLaunchedAsync(movie.id, tKey)
             _uiState.update {
                 it.copy(
-                    launchedTorrentKeys = settingsDataStore.getLaunchedTorrents(movie.id),
+                    launchedTorrentKeys = updatedKeys,
                     lastTorrentKey = tKey
                 )
             }
@@ -589,7 +620,13 @@ class MovieDetailViewModel(
             val settings = settingsDataStore.settingsFlow.first()
             if (settings.useExternalPlayer) {
                 val client = torrServeManager.client
-                client.addTorrent(torrent.magnetOrUrl, movie.title, movie.posterUrl.orEmpty())
+                val addResult = client.addTorrent(torrent.magnetOrUrl, movie.title, movie.posterUrl.orEmpty())
+                if (addResult.isFailure) {
+                    val errMsg = addResult.exceptionOrNull()?.message ?: "Не удалось добавить торрент в TorrServer"
+                    _uiState.update { it.copy(isResolvingStream = false, torrServerWarning = errMsg) }
+                    _effects.send(MovieDetailEffect.Toast(errMsg))
+                    return@launch
+                }
                 val stat = client.getStreamStat(torrent.magnetOrUrl).getOrNull()
                 val fileId = stat?.files?.maxByOrNull { it.length }?.id ?: 1
                 val streamUrl = client.buildStreamPlayUrl(torrent.magnetOrUrl, fileId)

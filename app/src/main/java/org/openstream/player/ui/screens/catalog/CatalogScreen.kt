@@ -67,12 +67,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -94,6 +97,7 @@ import org.openstream.player.ui.components.CinematicStatePanel
 import org.openstream.player.ui.components.FilterSheet
 import org.openstream.player.ui.components.MediaImage
 import org.openstream.player.ui.components.PosterCard
+import org.openstream.player.ui.components.rememberGridPosterWidth
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -111,6 +115,7 @@ fun CatalogScreen(
     val spacing = LocalOpenStreamSpacing.current
     val shapeTokens = LocalOpenStreamShapeTokens.current
     val reducedMotion = LocalReducedMotion.current
+    val gridPosterWidth = rememberGridPosterWidth()
 
     val hasActiveFilter = remember(state.filter) {
         state.filter.sort != CatalogFilter.DEFAULT_SORT ||
@@ -208,14 +213,18 @@ fun CatalogScreen(
                         ),
                         horizontalArrangement = Arrangement.spacedBy(spacing.xs)
                     ) {
-                        item(key = "overview") {
+                        item(key = "overview", contentType = "section_chip") {
                             CinematicFilterChip(
                                 selected = state.isEditorialOverview,
                                 onClick = { viewModel.selectOverview() },
                                 label = "Обзор"
                             )
                         }
-                        items(state.sections, key = { it.id }) { section ->
+                        items(
+                            items = state.sections,
+                            key = { it.id },
+                            contentType = { "section_chip" }
+                        ) { section ->
                             CinematicFilterChip(
                                 selected = !state.isEditorialOverview && section.id == state.selectedSectionId,
                                 onClick = { viewModel.selectSection(section.id) },
@@ -385,17 +394,23 @@ fun CatalogScreen(
                             ) {
                                 itemsIndexed(
                                     items = state.items,
-                                    key = { idx, item -> "${item.id}_$idx" }
+                                    key = { idx, item -> "${item.id}_$idx" },
+                                    contentType = { _, _ -> "poster_card" }
                                 ) { _, item ->
                                     PosterCard(
                                         item = item,
+                                        posterWidth = gridPosterWidth,
                                         ratingSource = state.filter.ratingSource,
                                         onClick = { viewModel.onMovieClick(item) }
                                     )
                                 }
 
                                 if (state.isLoadingMore) {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                    item(
+                                        key = "loading_more",
+                                        contentType = "loading_footer",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -448,7 +463,7 @@ private fun EditorialHomeContent(
         verticalArrangement = Arrangement.spacedBy(spacing.lg)
     ) {
         state.featuredItem?.let { featured ->
-            item(key = "featured_${featured.id}") {
+            item(key = "featured_${featured.id}", contentType = "hero") {
                 AdaptiveContentContainer {
                     FeaturedHeroCard(
                         item = featured,
@@ -466,7 +481,7 @@ private fun EditorialHomeContent(
         }
 
         if (state.continueWatching.isNotEmpty()) {
-            item(key = "continue_watching") {
+            item(key = "continue_watching", contentType = "continue_rail") {
                 Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
                     AdaptiveContentContainer {
                         CinematicSectionHeader(
@@ -482,16 +497,14 @@ private fun EditorialHomeContent(
                             contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
                             horizontalArrangement = Arrangement.spacedBy(spacing.sm)
                         ) {
-                            items(state.continueWatching, key = { it.movieId }) { entry ->
+                            items(
+                                items = state.continueWatching,
+                                key = { it.movieId },
+                                contentType = { "continue_card" }
+                            ) { entry ->
                                 PosterCard(
-                                    item = CatalogItem(
-                                        id = entry.movieId,
-                                        title = entry.title,
-                                        mediaType = MediaType.fromRaw(entry.mediaType),
-                                        year = entry.year,
-                                        posterUrl = entry.posterUrl,
-                                        imdbRating = entry.imdbRating
-                                    ),
+                                    item = entry.catalogItem,
+                                    posterWidth = railPosterWidth,
                                     progressFraction = entry.progressRatio,
                                     subtitleOverride = entry.subtitleLabel,
                                     onClick = { onOpenContinue(entry) },
@@ -504,7 +517,11 @@ private fun EditorialHomeContent(
             }
         }
 
-        items(state.sectionRails, key = { it.section.id }) { rail ->
+        items(
+            items = state.sectionRails,
+            key = { it.section.id },
+            contentType = { "section_rail" }
+        ) { rail ->
             Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
                 AdaptiveContentContainer {
                     CinematicSectionHeader(
@@ -520,9 +537,14 @@ private fun EditorialHomeContent(
                         contentPadding = PaddingValues(horizontal = layoutMetrics.horizontalPadding),
                         horizontalArrangement = Arrangement.spacedBy(spacing.sm)
                     ) {
-                        items(rail.items, key = { "${rail.section.id}_${it.id}" }) { item ->
+                        items(
+                            items = rail.items,
+                            key = { "${rail.section.id}_${it.id}" },
+                            contentType = { "poster_card" }
+                        ) { item ->
                             PosterCard(
                                 item = item,
+                                posterWidth = railPosterWidth,
                                 ratingSource = state.filter.ratingSource,
                                 onClick = { onOpenMovie(item) },
                                 modifier = Modifier.width(railPosterWidth)
@@ -549,29 +571,43 @@ private fun FeaturedHeroCard(
 ) {
     val shapeTokens = LocalOpenStreamShapeTokens.current
     val semanticColors = LocalOpenStreamColors.current
+    val layoutMetrics = LocalWindowLayoutMetrics.current
+    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
+    val heroWidth = (
+        if (layoutMetrics.contentMaxWidth != Dp.Unspecified) {
+            minOf(screenWidth, layoutMetrics.contentMaxWidth) - layoutMetrics.horizontalPadding * 2
+        } else {
+            screenWidth - layoutMetrics.horizontalPadding * 2
+        }
+        ).coerceAtLeast(120.dp)
     val heroImage = details?.backdropUrl ?: item.posterUrl ?: details?.posterUrl
     val bgColor = MaterialTheme.colorScheme.surface
     val heroHeight = if (isWide) 356.dp else 390.dp
 
-    val typeLabel = when (item.mediaType) {
-        MediaType.SERIES -> "Сериал"
-        MediaType.CARTOON -> "Мультфильм"
-        MediaType.ANIME -> "Аниме"
-        else -> "Фильм"
-    }
-    val eyebrow = buildList {
-        sectionTitle?.takeIf { it.isNotBlank() }?.let { add(it) }
-        add(typeLabel)
-        item.year?.takeIf { it > 0 }?.let { add(it.toString()) }
-    }.joinToString(" · ")
+    val heroMeta = remember(item, details, sectionTitle, ratingSource) {
+        val typeLabel = when (item.mediaType) {
+            MediaType.SERIES -> "Сериал"
+            MediaType.CARTOON -> "Мультфильм"
+            MediaType.ANIME -> "Аниме"
+            else -> "Фильм"
+        }
+        val eyebrow = buildList {
+            sectionTitle?.takeIf { it.isNotBlank() }?.let { add(it) }
+            add(typeLabel)
+            item.year?.takeIf { it > 0 }?.let { add(it.toString()) }
+        }.joinToString(" · ").uppercase(Locale.getDefault())
 
-    val genres = (details?.genres?.takeIf { it.isNotEmpty() } ?: item.genres).take(3)
-    val runtime = details?.runtimeMinutes?.takeIf { it > 0 }?.let { "$it мин" }
-    val rating = item.displayRating(ratingSource) ?: details?.imdbRating ?: details?.tmdbRating ?: details?.kpRating
-    val metaLine = buildList {
-        if (genres.isNotEmpty()) add(genres.joinToString(" · "))
-        if (runtime != null) add(runtime)
-    }.joinToString(" · ")
+        val genres = (details?.genres?.takeIf { it.isNotEmpty() } ?: item.genres).take(3)
+        val runtime = details?.runtimeMinutes?.takeIf { it > 0 }?.let { "$it мин" }
+        val rating = item.displayRating(ratingSource) ?: details?.imdbRating ?: details?.tmdbRating ?: details?.kpRating
+        val ratingText = rating?.takeIf { it > 0f }?.let { String.format(Locale.US, "%.1f", it) }
+        val metaLine = buildList {
+            if (genres.isNotEmpty()) add(genres.joinToString(" · "))
+            if (runtime != null) add(runtime)
+        }.joinToString(" · ")
+        Triple(eyebrow, ratingText, metaLine)
+    }
+    val (eyebrow, ratingText, metaLine) = heroMeta
 
     Box(
         modifier = modifier
@@ -584,38 +620,41 @@ private fun FeaturedHeroCard(
         MediaImage(
             url = heroImage,
             contentDescription = item.title,
+            targetWidth = heroWidth,
+            targetHeight = heroHeight,
             contentScale = ContentScale.Crop,
             placeholderIcon = Icons.Outlined.Movie,
             placeholderIconSize = 48.dp,
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            crossfadeEnabled = true,
             modifier = Modifier.fillMaxSize()
         )
 
-        // Editorial tonal scrim toward background for readable typography
+        // Single-pass editorial scrim drawn with cached brushes.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
+                .drawWithCache {
+                    val verticalBrush = Brush.verticalGradient(
                         0f to bgColor.copy(alpha = 0.14f),
                         0.45f to bgColor.copy(alpha = 0.56f),
                         1f to bgColor.copy(alpha = 0.96f)
                     )
-                )
-        )
-        if (isWide) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
+                    val horizontalBrush = if (isWide) {
                         Brush.horizontalGradient(
                             0f to bgColor.copy(alpha = 0.92f),
                             0.52f to bgColor.copy(alpha = 0.55f),
                             1f to Color.Transparent
                         )
-                    )
-            )
-        }
+                    } else null
+                    onDrawBehind {
+                        drawRect(verticalBrush)
+                        if (horizontalBrush != null) {
+                            drawRect(horizontalBrush)
+                        }
+                    }
+                }
+        )
 
         Column(
             modifier = Modifier
@@ -626,7 +665,7 @@ private fun FeaturedHeroCard(
             verticalArrangement = Arrangement.Bottom
         ) {
             Text(
-                text = eyebrow.uppercase(Locale.getDefault()),
+                text = eyebrow,
                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.2.sp),
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
@@ -642,13 +681,13 @@ private fun FeaturedHeroCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            if (metaLine.isNotBlank() || (rating != null && rating > 0f)) {
+            if (metaLine.isNotBlank() || ratingText != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (rating != null && rating > 0f) {
+                    if (ratingText != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -660,7 +699,7 @@ private fun FeaturedHeroCard(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = String.format(Locale.US, "%.1f", rating),
+                                text = ratingText,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
@@ -668,7 +707,7 @@ private fun FeaturedHeroCard(
                     }
                     if (metaLine.isNotBlank()) {
                         Text(
-                            text = if (rating != null && rating > 0f) "· $metaLine" else metaLine,
+                            text = if (ratingText != null) "· $metaLine" else metaLine,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

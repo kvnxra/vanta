@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,8 +41,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,6 +53,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.openstream.player.core.designsystem.LocalOpenStreamColors
 import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
 import org.openstream.player.core.model.TorrentEntry
@@ -63,66 +68,279 @@ enum class TorrentUiSortMode(val label: String) {
     DATE("По дате")
 }
 
-private data class TorrentFilterState(
+@Immutable
+data class TorrentFilterState(
     val sortMode: TorrentUiSortMode = TorrentUiSortMode.DEFAULT,
     val selectedSeason: Int? = null,
     val selectedQualities: Set<String> = emptySet(),
     val selectedVoice: String? = null
 )
 
+@Immutable
+data class TorrentUiItem(
+    val stableKey: String,
+    val entryKey: String,
+    val entry: TorrentEntry,
+    val qualityBadge: String?,
+    val sizeLabel: String,
+    val metaLine: String,
+    val season: Int?,
+    val voices: List<String>
+)
+
+@Immutable
+data class PreparedTorrents(
+    val sourceRef: List<TorrentEntry> = emptyList(),
+    val items: List<TorrentUiItem> = emptyList(),
+    val availableSeasons: List<Int> = emptyList(),
+    val availableVoices: List<String> = emptyList(),
+    val isReady: Boolean = false
+)
+
+@Immutable
+data class FilteredTorrentsState(
+    val items: List<TorrentUiItem> = emptyList(),
+    val isReady: Boolean = false
+)
+
+object TorrentFilterEngine {
+    private val RU_LOCALE = Locale.forLanguageTag("ru-RU")
+
+    private val KNOWN_TORRENT_VOICES = listOf(
+        "LostFilm", "HDRezka", "Red Head Sound", "RHS", "NewStudio", "AlexFilm",
+        "Кубик в кубе", "Jaskier", "TVShows", "BaibaKo", "ColdFilm", "Kerob",
+        "AniLibria", "AniDUB", "AniStar", "StudioBand", "Flarrow Films", "Пифагор",
+        "Мосфильм", "Невафильм", "СВ-Дубль", "Дубляж", "Многоголосый", "Озвучка",
+        "Line", "MVO", "DVO", "AVO", "Original", "Оригинал", "Sub", "Субтитры"
+    )
+
+    private val KNOWN_VOICE_REGEXES: List<Pair<String, Regex>> = KNOWN_TORRENT_VOICES.map { known ->
+        known to Regex("(?i)(?:^|[^\\p{L}0-9])${Regex.escape(known)}(?:$|[^\\p{L}0-9])")
+    }
+
+    fun prepare(torrents: List<TorrentEntry>): PreparedTorrents {
+        if (torrents.isEmpty()) return PreparedTorrents(sourceRef = torrents, isReady = true)
+        val seenKeys = HashMap<String, Int>(torrents.size)
+        val seasonsSet = sortedSetOf<Int>()
+        val voicesSet = sortedSetOf<String>()
+
+        val prepared = torrents.map { entry ->
+            val eKey = torrentKey(entry)
+            val baseKey = "${eKey}|${entry.tracker.orEmpty()}|${entry.sizeBytes}|${entry.title.hashCode()}"
+            val dupIndex = seenKeys[baseKey] ?: 0
+            seenKeys[baseKey] = dupIndex + 1
+            val stableKey = if (dupIndex == 0) baseKey else "$baseKey#$dupIndex"
+
+            val qBadge = normalizeTorrentQualityBadge(entry)
+            val sizeLabel = formatTorrentSizeDisplay(entry)
+            val season = entry.season ?: DirectTorrentAggregator.inferSeasonFromTitle(entry.title)
+            if (season != null) seasonsSet.add(season)
+
+            val voices = extractTorrentVoices(entry)
+            voicesSet.addAll(voices)
+
+            val metaLine = buildList {
+                if (!qBadge.isNullOrBlank()) add(qBadge)
+                if (sizeLabel.isNotBlank()) add(sizeLabel)
+                entry.tracker?.takeIf { it.isNotBlank() }?.let { add(it) }
+                entry.publishedAt?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }.joinToString(" · ")
+
+            TorrentUiItem(
+                stableKey = stableKey,
+                entryKey = eKey,
+                entry = entry,
+                qualityBadge = qBadge,
+                sizeLabel = sizeLabel,
+                metaLine = metaLine,
+                season = season,
+                voices = voices.toList()
+            )
+        }.toList()
+
+        return PreparedTorrents(
+            sourceRef = torrents,
+            items = prepared,
+            availableSeasons = seasonsSet.toList(),
+            availableVoices = voicesSet.toList(),
+            isReady = true
+        )
+    }
+
+    fun filterAndSort(
+        items: List<TorrentUiItem>,
+        hideScreenOnly: Boolean,
+        filterState: TorrentFilterState
+    ): List<TorrentUiItem> {
+        val base = items.filter { item ->
+            val entry = item.entry
+            val screenOk = !hideScreenOnly || !entry.isScreen
+            val seasonOk = filterState.selectedSeason == null || item.season == filterState.selectedSeason
+            val qBadge = item.qualityBadge
+            val qualityOk = filterState.selectedQualities.isEmpty() ||
+                (qBadge != null && filterState.selectedQualities.any { it.equals(qBadge, ignoreCase = true) }) ||
+                filterState.selectedQualities.any { q -> entry.title.contains(q.removeSuffix("p"), ignoreCase = true) }
+            val voiceOk = filterState.selectedVoice == null ||
+                item.voices.any { it.equals(filterState.selectedVoice, ignoreCase = true) } ||
+                entry.title.contains(filterState.selectedVoice, ignoreCase = true)
+            screenOk && seasonOk && qualityOk && voiceOk
+        }
+        return when (filterState.sortMode) {
+            TorrentUiSortMode.DEFAULT -> base.toList()
+            TorrentUiSortMode.SEEDS -> base.sortedByDescending { it.entry.seeders }.toList()
+            TorrentUiSortMode.SIZE -> base.sortedByDescending { it.entry.sizeBytes }.toList()
+            TorrentUiSortMode.DATE -> base.sortedByDescending { it.entry.publishedTimestamp }.toList()
+        }
+    }
+
+    fun torrentKey(entry: TorrentEntry): String {
+        return entry.infoHash?.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
+            ?: entry.magnetOrUrl.trim()
+    }
+
+    private fun normalizeTorrentQualityBadge(entry: TorrentEntry): String? {
+        val raw = entry.quality?.trim().orEmpty()
+        val combined = "$raw ${entry.title}".lowercase(Locale.ROOT)
+        return when {
+            combined.contains("2160") || combined.contains("4k") || combined.contains("uhd") -> "2160p"
+            combined.contains("1440") -> "1440p"
+            combined.contains("1080") -> "1080p"
+            combined.contains("720") -> "720p"
+            combined.contains("480") -> "480p"
+            raw.isNotBlank() -> raw
+            else -> null
+        }
+    }
+
+    private fun formatTorrentSizeDisplay(entry: TorrentEntry): String {
+        if (entry.sizeBytes > 0L) {
+            val gb = entry.sizeBytes / (1024.0 * 1024.0 * 1024.0)
+            return if (gb >= 1.0) {
+                String.format(RU_LOCALE, "%.2f ГБ", gb)
+            } else {
+                val mb = entry.sizeBytes / (1024.0 * 1024.0)
+                String.format(RU_LOCALE, "%.0f МБ", mb)
+            }
+        }
+        return entry.sizeText.trim()
+    }
+
+    private fun extractTorrentVoices(entry: TorrentEntry): List<String> {
+        val result = LinkedHashSet<String>()
+        entry.voice?.split(',', '/', '|')?.forEach { part ->
+            val clean = part.trim()
+            if (clean.isNotBlank()) result.add(clean)
+        }
+        val title = entry.title
+        for ((known, regex) in KNOWN_VOICE_REGEXES) {
+            if (regex.containsMatchIn(title)) {
+                result.add(known)
+            }
+        }
+        return result.toList()
+    }
+}
+
 @Composable
-fun TorrentList(
-    torrents: List<TorrentEntry>,
+fun rememberPreparedTorrents(torrents: List<TorrentEntry>): PreparedTorrents {
+    return produceState(initialValue = PreparedTorrents(isReady = false), key1 = torrents) {
+        value = if (torrents.isEmpty()) {
+            PreparedTorrents(sourceRef = torrents, isReady = true)
+        } else {
+            withContext(Dispatchers.Default) {
+                TorrentFilterEngine.prepare(torrents)
+            }
+        }
+    }.value
+}
+
+@Composable
+fun rememberFilteredTorrentsState(
+    prepared: PreparedTorrents,
     hideScreenOnly: Boolean,
+    filterState: TorrentFilterState
+): FilteredTorrentsState {
+    return produceState(
+        initialValue = FilteredTorrentsState(isReady = false),
+        key1 = prepared,
+        key2 = hideScreenOnly,
+        key3 = filterState
+    ) {
+        if (!prepared.isReady) {
+            value = FilteredTorrentsState(items = emptyList(), isReady = false)
+            return@produceState
+        }
+        value = if (prepared.items.isEmpty()) {
+            FilteredTorrentsState(items = emptyList(), isReady = true)
+        } else {
+            val result = withContext(Dispatchers.Default) {
+                TorrentFilterEngine.filterAndSort(prepared.items, hideScreenOnly, filterState)
+            }
+            FilteredTorrentsState(items = result, isReady = true)
+        }
+    }.value
+}
+
+fun LazyListScope.torrentListItems(
+    prepared: PreparedTorrents,
+    filteredState: FilteredTorrentsState,
+    hideScreenOnly: Boolean,
+    filterState: TorrentFilterState,
+    onFilterStateChange: (TorrentFilterState) -> Unit,
     onToggleHideScreenOnly: (Boolean) -> Unit,
     onPlayTorrent: (TorrentEntry) -> Unit,
     onDownloadTorrent: (TorrentEntry) -> Unit,
-    modifier: Modifier = Modifier,
     searchQuery: String? = null,
     onSearchQueryChange: ((String) -> Unit)? = null,
     onSearchSubmit: ((String) -> Unit)? = null,
     isSearching: Boolean = false,
     launchedTorrentKeys: Set<String> = emptySet(),
     lastTorrentKey: String? = null,
-    torrServerWarning: String? = null
+    torrServerWarning: String? = null,
+    itemModifier: Modifier = Modifier
 ) {
-    var filterState by remember { mutableStateOf(TorrentFilterState()) }
-    val filtered = rememberFilteredTorrents(torrents, hideScreenOnly, filterState)
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        TorrentControlsSection(
-            torrents = torrents,
-            hideScreenOnly = hideScreenOnly,
-            onToggleHideScreenOnly = onToggleHideScreenOnly,
-            filterState = filterState,
-            onFilterStateChange = { filterState = it },
-            searchQuery = searchQuery,
-            onSearchQueryChange = onSearchQueryChange,
-            onSearchSubmit = onSearchSubmit,
-            isSearching = isSearching,
-            torrServerWarning = torrServerWarning
-        )
-
-        if (filtered.isEmpty()) {
-            CinematicStatePanel(
-                icon = Icons.Outlined.Search,
-                title = "Раздачи не найдены",
-                description = "Попробуйте отключить фильтр или изменить запрос."
+    item(key = "torrent_controls", contentType = "torrent_controls") {
+        Box(modifier = itemModifier.padding(bottom = 12.dp)) {
+            TorrentControlsSection(
+                availableSeasons = prepared.availableSeasons,
+                availableVoices = prepared.availableVoices,
+                hideScreenOnly = hideScreenOnly,
+                onToggleHideScreenOnly = onToggleHideScreenOnly,
+                filterState = filterState,
+                onFilterStateChange = onFilterStateChange,
+                searchQuery = searchQuery,
+                onSearchQueryChange = onSearchQueryChange,
+                onSearchSubmit = onSearchSubmit,
+                isSearching = isSearching,
+                torrServerWarning = torrServerWarning
             )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                filtered.forEach { torrent ->
-                    TorrentEntryCard(
-                        torrent = torrent,
-                        launchedTorrentKeys = launchedTorrentKeys,
-                        lastTorrentKey = lastTorrentKey,
-                        onPlay = { onPlayTorrent(torrent) },
-                        onDownload = { onDownloadTorrent(torrent) }
-                    )
-                }
+        }
+    }
+
+    if (filteredState.isReady && filteredState.items.isEmpty()) {
+        item(key = "torrent_empty", contentType = "torrent_empty") {
+            Box(modifier = itemModifier.padding(bottom = 12.dp)) {
+                CinematicStatePanel(
+                    icon = Icons.Outlined.Search,
+                    title = "Подходящие раздачи не найдены",
+                    description = "Измените фильтры качества, озвучки или обновите поиск."
+                )
+            }
+        }
+    } else {
+        items(
+            items = filteredState.items,
+            key = { it.stableKey },
+            contentType = { "torrent_card" }
+        ) { torrentItem ->
+            Box(modifier = itemModifier.padding(bottom = 10.dp)) {
+                TorrentEntryCard(
+                    torrentItem = torrentItem,
+                    launchedTorrentKeys = launchedTorrentKeys,
+                    lastTorrentKey = lastTorrentKey,
+                    onPlay = { onPlayTorrent(torrentItem.entry) },
+                    onDownload = { onDownloadTorrent(torrentItem.entry) }
+                )
             }
         }
     }
@@ -141,87 +359,34 @@ fun LazyTorrentList(
     torrServerWarning: String? = null
 ) {
     var filterState by remember { mutableStateOf(TorrentFilterState()) }
-    val filtered = rememberFilteredTorrents(torrents, hideScreenOnly, filterState)
+    val prepared = rememberPreparedTorrents(torrents)
+    val filteredState = rememberFilteredTorrentsState(prepared, hideScreenOnly, filterState)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(vertical = 8.dp)
     ) {
-        item(key = "torrent_controls") {
-            TorrentControlsSection(
-                torrents = torrents,
-                hideScreenOnly = hideScreenOnly,
-                onToggleHideScreenOnly = onToggleHideScreenOnly,
-                filterState = filterState,
-                onFilterStateChange = { filterState = it },
-                searchQuery = null,
-                onSearchQueryChange = null,
-                onSearchSubmit = null,
-                isSearching = false,
-                torrServerWarning = torrServerWarning
-            )
-        }
-
-        if (filtered.isEmpty()) {
-            item(key = "torrent_empty") {
-                CinematicStatePanel(
-                    icon = Icons.Outlined.Search,
-                    title = "Подходящие раздачи не найдены",
-                    description = "Измените фильтры качества, озвучки или обновите поиск."
-                )
-            }
-        } else {
-            items(
-                items = filtered,
-                key = { entry -> "${torrentKey(entry)}_${entry.title.hashCode()}" }
-            ) { torrent ->
-                TorrentEntryCard(
-                    torrent = torrent,
-                    launchedTorrentKeys = launchedTorrentKeys,
-                    lastTorrentKey = lastTorrentKey,
-                    onPlay = { onPlayTorrent(torrent) },
-                    onDownload = { onDownloadTorrent(torrent) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun rememberFilteredTorrents(
-    torrents: List<TorrentEntry>,
-    hideScreenOnly: Boolean,
-    filterState: TorrentFilterState
-): List<TorrentEntry> {
-    return remember(torrents, hideScreenOnly, filterState) {
-        val base = torrents.filter { entry ->
-            val screenOk = !hideScreenOnly || !entry.isScreen
-            val seasonOk = filterState.selectedSeason == null ||
-                (entry.season ?: DirectTorrentAggregator.inferSeasonFromTitle(entry.title)) == filterState.selectedSeason
-            val qBadge = normalizeTorrentQualityBadge(entry)
-            val qualityOk = filterState.selectedQualities.isEmpty() ||
-                (qBadge != null && filterState.selectedQualities.any { it.equals(qBadge, ignoreCase = true) }) ||
-                filterState.selectedQualities.any { q -> entry.title.contains(q.removeSuffix("p"), ignoreCase = true) }
-            val voices = extractTorrentVoices(entry)
-            val voiceOk = filterState.selectedVoice == null ||
-                voices.any { it.equals(filterState.selectedVoice, ignoreCase = true) } ||
-                entry.title.contains(filterState.selectedVoice, ignoreCase = true)
-            screenOk && seasonOk && qualityOk && voiceOk
-        }
-        when (filterState.sortMode) {
-            TorrentUiSortMode.DEFAULT -> base
-            TorrentUiSortMode.SEEDS -> base.sortedByDescending { it.seeders }
-            TorrentUiSortMode.SIZE -> base.sortedByDescending { it.sizeBytes }
-            TorrentUiSortMode.DATE -> base.sortedByDescending { it.publishedTimestamp }
-        }
+        torrentListItems(
+            prepared = prepared,
+            filteredState = filteredState,
+            hideScreenOnly = hideScreenOnly,
+            filterState = filterState,
+            onFilterStateChange = { filterState = it },
+            onToggleHideScreenOnly = onToggleHideScreenOnly,
+            onPlayTorrent = onPlayTorrent,
+            onDownloadTorrent = onDownloadTorrent,
+            launchedTorrentKeys = launchedTorrentKeys,
+            lastTorrentKey = lastTorrentKey,
+            torrServerWarning = torrServerWarning
+        )
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TorrentControlsSection(
-    torrents: List<TorrentEntry>,
+    availableSeasons: List<Int>,
+    availableVoices: List<String>,
     hideScreenOnly: Boolean,
     onToggleHideScreenOnly: (Boolean) -> Unit,
     filterState: TorrentFilterState,
@@ -239,17 +404,6 @@ private fun TorrentControlsSection(
     var showSeasonMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var showVoiceMenu by remember { mutableStateOf(false) }
-
-    val availableSeasons = remember(torrents) {
-        torrents.mapNotNull { it.season ?: DirectTorrentAggregator.inferSeasonFromTitle(it.title) }
-            .distinct()
-            .sorted()
-    }
-    val availableVoices = remember(torrents) {
-        torrents.flatMap { extractTorrentVoices(it) }
-            .distinct()
-            .sorted()
-    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (searchQuery != null && onSearchQueryChange != null && onSearchSubmit != null) {
@@ -430,7 +584,7 @@ private fun TorrentControlsSection(
                         },
                         onClick = { onFilterStateChange(filterState.copy(selectedQualities = emptySet())) }
                     )
-                    listOf("2160p", "1080p", "720p", "480p").forEach { q ->
+                    QUALITY_OPTIONS.forEach { q ->
                         val checked = filterState.selectedQualities.contains(q)
                         DropdownMenuItem(
                             text = {
@@ -442,7 +596,7 @@ private fun TorrentControlsSection(
                             },
                             onClick = {
                                 val next = if (checked) filterState.selectedQualities - q else filterState.selectedQualities + q
-                                onFilterStateChange(filterState.copy(selectedQualities = next))
+                                onFilterStateChange(filterState.copy(selectedQualities = next.toSet()))
                             }
                         )
                     }
@@ -494,7 +648,7 @@ private fun TorrentControlsSection(
 
 @Composable
 private fun TorrentEntryCard(
-    torrent: TorrentEntry,
+    torrentItem: TorrentUiItem,
     launchedTorrentKeys: Set<String>,
     lastTorrentKey: String?,
     onPlay: () -> Unit,
@@ -502,18 +656,10 @@ private fun TorrentEntryCard(
 ) {
     val semanticColors = LocalOpenStreamColors.current
     val shapeTokens = LocalOpenStreamShapeTokens.current
-    val entryKey = torrentKey(torrent)
+    val torrent = torrentItem.entry
+    val entryKey = torrentItem.entryKey
     val isLastLaunched = lastTorrentKey != null && lastTorrentKey == entryKey
     val wasLaunched = launchedTorrentKeys.contains(entryKey)
-    val qualityBadge = normalizeTorrentQualityBadge(torrent)
-    val sizeLabel = formatTorrentSizeDisplay(torrent)
-
-    val metaParts = buildList {
-        if (!qualityBadge.isNullOrBlank()) add(qualityBadge)
-        if (sizeLabel.isNotBlank()) add(sizeLabel)
-        torrent.tracker?.takeIf { it.isNotBlank() }?.let { add(it) }
-        torrent.publishedAt?.takeIf { it.isNotBlank() }?.let { add(it) }
-    }.joinToString(" · ")
 
     Surface(
         onClick = onPlay,
@@ -544,9 +690,9 @@ private fun TorrentEntryCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (metaParts.isNotBlank()) {
+                    if (torrentItem.metaLine.isNotBlank()) {
                         Text(
-                            text = metaParts,
+                            text = torrentItem.metaLine,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -636,57 +782,4 @@ private fun TorrentEntryCard(
     }
 }
 
-private fun torrentKey(entry: TorrentEntry): String {
-    return entry.infoHash?.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
-        ?: entry.magnetOrUrl.trim()
-}
-
-private fun normalizeTorrentQualityBadge(entry: TorrentEntry): String? {
-    val raw = entry.quality?.trim().orEmpty()
-    val combined = "$raw ${entry.title}".lowercase(Locale.ROOT)
-    return when {
-        combined.contains("2160") || combined.contains("4k") || combined.contains("uhd") -> "2160p"
-        combined.contains("1440") -> "1440p"
-        combined.contains("1080") -> "1080p"
-        combined.contains("720") -> "720p"
-        combined.contains("480") -> "480p"
-        raw.isNotBlank() -> raw
-        else -> null
-    }
-}
-
-private fun formatTorrentSizeDisplay(entry: TorrentEntry): String {
-    if (entry.sizeBytes > 0L) {
-        val gb = entry.sizeBytes / (1024.0 * 1024.0 * 1024.0)
-        return if (gb >= 1.0) {
-            String.format(Locale.forLanguageTag("ru-RU"), "%.2f ГБ", gb)
-        } else {
-            val mb = entry.sizeBytes / (1024.0 * 1024.0)
-            String.format(Locale.forLanguageTag("ru-RU"), "%.0f МБ", mb)
-        }
-    }
-    return entry.sizeText.trim()
-}
-
-private val KNOWN_TORRENT_VOICES = listOf(
-    "LostFilm", "HDRezka", "Red Head Sound", "RHS", "NewStudio", "AlexFilm",
-    "Кубик в кубе", "Jaskier", "TVShows", "BaibaKo", "ColdFilm", "Kerob",
-    "AniLibria", "AniDUB", "AniStar", "StudioBand", "Flarrow Films", "Пифагор",
-    "Мосфильм", "Невафильм", "СВ-Дубль", "Дубляж", "Многоголосый", "Озвучка",
-    "Line", "MVO", "DVO", "AVO", "Original", "Оригинал", "Sub", "Субтитры"
-)
-
-private fun extractTorrentVoices(entry: TorrentEntry): List<String> {
-    val result = LinkedHashSet<String>()
-    entry.voice?.split(',', '/', '|')?.forEach { part ->
-        val clean = part.trim()
-        if (clean.isNotBlank()) result.add(clean)
-    }
-    val title = entry.title
-    KNOWN_TORRENT_VOICES.forEach { known ->
-        if (Regex("(?i)(?:^|[^\\p{L}0-9])${Regex.escape(known)}(?:$|[^\\p{L}0-9])").containsMatchIn(title)) {
-            result.add(known)
-        }
-    }
-    return result.toList()
-}
+private val QUALITY_OPTIONS = listOf("2160p", "1080p", "720p", "480p")

@@ -1,6 +1,7 @@
 package org.openstream.player.data.local
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -9,8 +10,10 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.openstream.player.core.model.DeviceIdStrategy
 import org.openstream.player.data.network.DohMode
 import org.openstream.player.data.repository.CatalogSourceMode
@@ -24,6 +27,7 @@ enum class DecoderPreference(val title: String) {
     PREFER_FFMPEG("Приоритет NextLib FFmpeg")
 }
 
+@Immutable
 data class AppSettings(
     val dynamicColorEnabled: Boolean = false,
     val useExternalPlayer: Boolean = false,
@@ -189,6 +193,24 @@ class SettingsDataStore(private val context: Context) {
     fun getLastTorrentKey(movieId: String): String? {
         return playbackPrefs.getString("last_torrent_$movieId", null)
     }
+
+    suspend fun getLastVoiceKeyAsync(movieId: String, season: Int, episode: Int): String? =
+        withContext(Dispatchers.IO) { getLastVoiceKey(movieId, season, episode) }
+
+    suspend fun saveLastVoiceKeyAsync(movieId: String, season: Int, episode: Int, voiceId: String) =
+        withContext(Dispatchers.IO) { saveLastVoiceKey(movieId, season, episode, voiceId) }
+
+    suspend fun markTorrentLaunchedAsync(movieId: String, torrentKey: String): Set<String> =
+        withContext(Dispatchers.IO) {
+            markTorrentLaunched(movieId, torrentKey)
+            getLaunchedTorrents(movieId).toSet()
+        }
+
+    suspend fun getLaunchedTorrentsAsync(movieId: String): Set<String> =
+        withContext(Dispatchers.IO) { getLaunchedTorrents(movieId).toSet() }
+
+    suspend fun getLastTorrentKeyAsync(movieId: String): String? =
+        withContext(Dispatchers.IO) { getLastTorrentKey(movieId) }
 
     private suspend inline fun edit(crossinline block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
         context.settingsDataStore.edit { block(it) }

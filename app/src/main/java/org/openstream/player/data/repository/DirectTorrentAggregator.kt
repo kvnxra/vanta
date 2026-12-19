@@ -81,11 +81,13 @@ class DirectTorrentAggregator(
             }
         }
 
-        val merged = mergeAndDeduplicate(
-            entries = compatTorrents + indexerEntries,
-            excludeCamRip = !includeScreen,
-            sortMode = sortMode
-        )
+        val merged = withContext(Dispatchers.Default) {
+            mergeAndDeduplicate(
+                entries = compatTorrents + indexerEntries,
+                excludeCamRip = !includeScreen,
+                sortMode = sortMode
+            ).toList()
+        }
 
         TorrentAggregationResult(
             items = merged,
@@ -295,7 +297,7 @@ class DirectTorrentAggregator(
             )
             result.add(extractInfoHash(entry)?.let { entry.copy(infoHash = it) } ?: entry)
         }
-        return result
+        return result.toList()
     }
 
     private fun pickBetterEntry(a: TorrentEntry, b: TorrentEntry): TorrentEntry {
@@ -418,9 +420,13 @@ class DirectTorrentAggregator(
             }
         }
 
+        private val SEASON_PREFIX_REGEX =
+            Regex("(?:season|сезон|sezon|\\bs)\\s*[._-]?\\s*(\\d{1,2})\\b", RegexOption.IGNORE_CASE)
+        private val SEASON_SUFFIX_REGEX =
+            Regex("\\b(\\d{1,2})\\s*[._-]?\\s*(?:season|сезон|sezon)", RegexOption.IGNORE_CASE)
+
         fun inferSeasonFromTitle(title: String): Int? {
-            val m = Regex("(?:season|сезон|sezon|\\bs)\\s*[._-]?\\s*(\\d{1,2})\\b", RegexOption.IGNORE_CASE).find(title)
-                ?: Regex("\\b(\\d{1,2})\\s*[._-]?\\s*(?:season|сезон|sezon)", RegexOption.IGNORE_CASE).find(title)
+            val m = SEASON_PREFIX_REGEX.find(title) ?: SEASON_SUFFIX_REGEX.find(title)
             return m?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..99 }
         }
 

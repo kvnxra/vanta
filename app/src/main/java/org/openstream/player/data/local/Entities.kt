@@ -1,8 +1,10 @@
 package org.openstream.player.data.local
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
+@Immutable
 @Entity(tableName = "favorite_folders")
 data class FavoriteFolderEntity(
     @PrimaryKey val id: String,
@@ -10,6 +12,7 @@ data class FavoriteFolderEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "favorites")
 data class FavoriteItemEntity(
     @PrimaryKey val movieId: String,
@@ -26,6 +29,7 @@ data class FavoriteItemEntity(
     }
 }
 
+@Immutable
 @Entity(tableName = "watch_history")
 data class WatchHistoryEntity(
     @PrimaryKey val movieId: String,
@@ -37,6 +41,7 @@ data class WatchHistoryEntity(
     val watchedAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "watch_progress")
 data class WatchProgressEntity(
     @PrimaryKey val id: String,
@@ -55,6 +60,7 @@ data class WatchProgressEntity(
     }
 }
 
+@Immutable
 @Entity(tableName = "episode_watches")
 data class EpisodeWatchEntity(
     @PrimaryKey val id: String,
@@ -68,6 +74,7 @@ data class EpisodeWatchEntity(
     }
 }
 
+@Immutable
 @Entity(tableName = "search_history")
 data class SearchHistoryEntity(
     @PrimaryKey val query: String,
@@ -87,6 +94,7 @@ enum class DownloadSourceType {
     TORRENT
 }
 
+@Immutable
 @Entity(tableName = "offline_downloads")
 data class OfflineDownloadEntity(
     @PrimaryKey val id: String,

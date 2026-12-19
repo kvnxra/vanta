@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -20,6 +21,8 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.coroutineContext
 
 sealed interface TorrServeStatus {
     data object Stopped : TorrServeStatus
@@ -58,101 +61,115 @@ class TorrServeEngine(
         return file.takeIf { it.exists() && it.length() > 1024L }
     }
 
-    suspend fun start(): Result<String> = mutex.withLock {
-        val existing = process
-        if (existing != null && isAlive(existing) && pingEcho()) {
-            val url = LOCAL_BASE_URL
-            _status.value = TorrServeStatus.Running(url)
-            return@withLock Result.success(url)
-        }
+    suspend fun start(): Result<String> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val existing = process
+            if (existing != null && isAlive(existing) && pingEcho()) {
+                val url = LOCAL_BASE_URL
+                _status.value = TorrServeStatus.Running(url)
+                return@withLock Result.success(url)
+            }
 
-        val bin = resolveNativeBinary()
-        if (bin == null) {
-            _status.value = TorrServeStatus.BinaryMissing
-            return@withLock Result.failure(
-                IllegalStateException("Бинарник libtorrserver.so не найден в nativeLibraryDir")
-            )
-        }
+            val bin = resolveNativeBinary()
+            if (bin == null) {
+                _status.value = TorrServeStatus.BinaryMissing
+                return@withLock Result.failure(
+                    IllegalStateException("Бинарник libtorrserver.so не найден в nativeLibraryDir")
+                )
+            }
 
-        _status.value = TorrServeStatus.Starting
-        bboltRecoveryAttempted = false
-        return@withLock launchProcessAndAwaitEcho(bin)
+            _status.value = TorrServeStatus.Starting
+            bboltRecoveryAttempted = false
+            return@withLock launchProcessAndAwaitEcho(bin)
+        }
     }
 
-    suspend fun stop() = mutex.withLock {
-        destroyProcessLocked()
-        _status.value = TorrServeStatus.Stopped
+    suspend fun stop() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            destroyProcessLocked()
+            _status.value = TorrServeStatus.Stopped
+        }
     }
 
-    private suspend fun launchProcessAndAwaitEcho(bin: File): Result<String> {
-        destroyProcessLocked()
-        if (!bin.canExecute()) {
-            runCatching { bin.setExecutable(true, true) }
-        }
-
+    private suspend fun launchProcessAndAwaitEcho(bin: File): Result<String> = withContext(Dispatchers.IO) {
         val dir = dataDir()
-        val ipArg = publicIp4()?.let { " -4 $it" }.orEmpty()
-        val cmdLine = "exec '${bin.absolutePath}' -p $PORT -d '${dir.absolutePath}'$ipArg"
+        var attempt = 0
+        while (attempt < MAX_START_ATTEMPTS) {
+            attempt++
+            destroyProcessLocked()
+            if (!bin.canExecute()) {
+                runCatching { bin.setExecutable(true, true) }
+            }
 
-        val pb = ProcessBuilder("/system/bin/sh", "-c", cmdLine).apply {
-            directory(dir)
-            redirectErrorStream(true)
-            environment()["HOME"] = dir.absolutePath
-            environment()["TMPDIR"] = dir.absolutePath
-        }
+            val ipArg = publicIp4()?.let { " -4 $it" }.orEmpty()
+            val cmdLine = "exec '${bin.absolutePath}' -p $PORT -d '${dir.absolutePath}'$ipArg"
 
-        val proc = runCatching { pb.start() }.getOrElse { err ->
-            _status.value = TorrServeStatus.Error(err.message ?: "Ошибка запуска TorrServer")
-            return Result.failure(err)
-        }
-        process = proc
+            val pb = ProcessBuilder("/system/bin/sh", "-c", cmdLine).apply {
+                directory(dir)
+                redirectErrorStream(true)
+                environment()["HOME"] = dir.absolutePath
+                environment()["TMPDIR"] = dir.absolutePath
+            }
 
-        var lockDetected = false
-        val logJob = scope.launch {
-            runCatching {
-                proc.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        Log.d(TAG, line)
-                        if (!bboltRecoveryAttempted && isBboltLockLine(line)) {
-                            lockDetected = true
+            val proc = try {
+                pb.start()
+            } catch (err: Throwable) {
+                if (err is CancellationException) throw err
+                _status.value = TorrServeStatus.Error(err.message ?: "Ошибка запуска TorrServer")
+                return@withContext Result.failure(err)
+            }
+            process = proc
+
+            val lockDetected = AtomicBoolean(false)
+            val logJob = scope.launch {
+                runCatching {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            Log.d(TAG, line)
+                            if (!bboltRecoveryAttempted && isBboltLockLine(line)) {
+                                lockDetected.set(true)
+                            }
                         }
                     }
                 }
             }
-        }
 
-        val deadline = System.currentTimeMillis() + START_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            if (lockDetected && !bboltRecoveryAttempted) {
+            try {
+                val deadline = System.currentTimeMillis() + START_TIMEOUT_MS
+                while (coroutineContext.isActive && System.currentTimeMillis() < deadline) {
+                    if (lockDetected.get() && !bboltRecoveryAttempted) {
+                        break
+                    }
+                    if (!isAlive(proc)) {
+                        break
+                    }
+                    if (pingEcho()) {
+                        _status.value = TorrServeStatus.Running(LOCAL_BASE_URL)
+                        return@withContext Result.success(LOCAL_BASE_URL)
+                    }
+                    delay(POLL_DELAY_MS)
+                }
+            } finally {
+                logJob.cancel()
+            }
+
+            if (lockDetected.get() && !bboltRecoveryAttempted && attempt < MAX_START_ATTEMPTS) {
                 bboltRecoveryAttempted = true
                 Log.w(TAG, "Detected bbolt lock; attempting recovery")
-                logJob.cancel()
                 destroyProcessLocked()
                 recoverBboltLock(dir)
-                return launchProcessAndAwaitEcho(bin)
+                continue
             }
-            if (!isAlive(proc)) {
-                break
-            }
-            if (pingEcho()) {
-                _status.value = TorrServeStatus.Running(LOCAL_BASE_URL)
-                return Result.success(LOCAL_BASE_URL)
-            }
-            delay(250)
-        }
 
-        logJob.cancel()
-        if (lockDetected && !bboltRecoveryAttempted) {
-            bboltRecoveryAttempted = true
             destroyProcessLocked()
-            recoverBboltLock(dir)
-            return launchProcessAndAwaitEcho(bin)
+            val msg = "TorrServer не ответил на $LOCAL_BASE_URL/echo"
+            _status.value = TorrServeStatus.Error(msg)
+            return@withContext Result.failure(IllegalStateException(msg))
         }
 
-        destroyProcessLocked()
         val msg = "TorrServer не ответил на $LOCAL_BASE_URL/echo"
         _status.value = TorrServeStatus.Error(msg)
-        return Result.failure(IllegalStateException(msg))
+        Result.failure(IllegalStateException(msg))
     }
 
     private fun recoverBboltLock(dir: File) {
@@ -225,6 +242,8 @@ class TorrServeEngine(
         private const val BINARY_NAME = "libtorrserver.so"
         const val PORT = 8091
         const val LOCAL_BASE_URL = "http://127.0.0.1:$PORT"
-        private const val START_TIMEOUT_MS = 12_000L
+        private const val START_TIMEOUT_MS = 10_000L
+        private const val POLL_DELAY_MS = 200L
+        private const val MAX_START_ATTEMPTS = 2
     }
 }

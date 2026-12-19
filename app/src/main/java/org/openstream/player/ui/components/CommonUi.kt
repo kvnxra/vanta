@@ -1,5 +1,9 @@
 package org.openstream.player.ui.components
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,16 +26,55 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
+import org.openstream.player.core.designsystem.LocalOpenStreamSpacing
 import org.openstream.player.core.designsystem.LocalWindowLayoutMetrics
+
+fun Context.safeStartActivity(
+    intent: Intent,
+    errorMessage: String = "Не удалось открыть экран или приложение"
+): Boolean {
+    return try {
+        startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, errorMessage, Toast.LENGTH_SHORT).show()
+        false
+    } catch (_: SecurityException) {
+        Toast.makeText(this, errorMessage, Toast.LENGTH_SHORT).show()
+        false
+    } catch (e: Exception) {
+        Toast.makeText(this, e.message ?: errorMessage, Toast.LENGTH_SHORT).show()
+        false
+    }
+}
+
+@Composable
+fun rememberGridPosterWidth(): Dp {
+    val config = LocalConfiguration.current
+    val metrics = LocalWindowLayoutMetrics.current
+    val spacing = LocalOpenStreamSpacing.current
+    val screenWidth = config.screenWidthDp.dp
+    val maxContainer = if (metrics.contentMaxWidth != Dp.Unspecified) {
+        minOf(screenWidth, metrics.contentMaxWidth)
+    } else {
+        screenWidth
+    }
+    return remember(maxContainer, metrics.horizontalPadding, metrics.gridColumns, spacing.sm) {
+        val available = maxContainer - metrics.horizontalPadding * 2 - spacing.sm * (metrics.gridColumns - 1)
+        (available / metrics.gridColumns).coerceAtLeast(80.dp)
+    }
+}
 
 @Composable
 fun AdaptiveContentContainer(

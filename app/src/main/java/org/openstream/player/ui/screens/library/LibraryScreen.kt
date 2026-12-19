@@ -85,6 +85,8 @@ import org.openstream.player.ui.components.CinematicFilterChip
 import org.openstream.player.ui.components.CinematicStatePanel
 import org.openstream.player.ui.components.MediaImage
 import org.openstream.player.ui.components.PosterCard
+import org.openstream.player.ui.components.rememberGridPosterWidth
+import org.openstream.player.ui.components.safeStartActivity
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -105,13 +107,17 @@ fun LibraryScreen(
     var isEditMode by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    val gridPosterWidth = rememberGridPosterWidth()
 
     LaunchedEffect(Unit) {
         viewModel.effects.collect { effect ->
             when (effect) {
                 is LibraryEffect.OpenMovie -> onOpenMovie(effect.movieId, effect.mediaType)
                 is LibraryEffect.LaunchOfflinePlayer -> {
-                    context.startActivity(PlayerActivity.createIntent(context, effect.request))
+                    context.safeStartActivity(
+                        PlayerActivity.createIntent(context, effect.request),
+                        "Не удалось открыть плеер"
+                    )
                 }
             }
         }
@@ -197,17 +203,7 @@ fun LibraryScreen(
 
                 when (selectedTab) {
                     0 -> {
-                        val shownHistory = remember(state.history, state.mediaFilter, state.sortMode) {
-                            val filtered = state.history.filter {
-                                LibraryViewModel.matchesMediaFilter(it.mediaType, state.mediaFilter)
-                            }
-                            when (state.sortMode) {
-                                LibrarySortMode.RECENT -> filtered.sortedByDescending { it.watchedAt }
-                                LibrarySortMode.TITLE -> filtered.sortedBy { it.title.lowercase() }
-                                LibrarySortMode.RATING -> filtered.sortedByDescending { it.imdbRating ?: 0f }
-                                LibrarySortMode.YEAR -> filtered.sortedByDescending { it.year ?: 0 }
-                            }
-                        }
+                        val shownHistory = state.shownHistory
 
                         if (state.history.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -252,7 +248,11 @@ fun LibraryScreen(
                                     verticalArrangement = Arrangement.spacedBy(spacing.md),
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    items(shownHistory, key = { it.movieId }) { entry ->
+                                    items(
+                                        items = shownHistory,
+                                        key = { it.movieId },
+                                        contentType = { "history_card" }
+                                    ) { entry ->
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             PosterCard(
                                                 item = CatalogItem(
@@ -263,6 +263,7 @@ fun LibraryScreen(
                                                     posterUrl = entry.posterUrl,
                                                     imdbRating = entry.imdbRating
                                                 ),
+                                                posterWidth = gridPosterWidth,
                                                 onClick = { viewModel.openMovie(entry.movieId, entry.mediaType) }
                                             )
                                             if (isEditMode) {
@@ -305,7 +306,7 @@ fun LibraryScreen(
                                     label = "Все (${state.favorites.size})"
                                 )
                                 state.folders.forEach { folder ->
-                                    val count = state.favorites.count { it.folderId == folder.id }
+                                    val count = state.folderCounts[folder.id] ?: 0
                                     CinematicFilterChip(
                                         selected = state.selectedFolderId == folder.id,
                                         onClick = { viewModel.selectFolder(folder.id) },
@@ -341,19 +342,7 @@ fun LibraryScreen(
                                 )
                             }
 
-                            val shown = remember(state.favorites, state.selectedFolderId, state.mediaFilter, state.sortMode) {
-                                val fid = state.selectedFolderId
-                                val byFolder = if (fid == null) state.favorites else state.favorites.filter { it.folderId == fid }
-                                val byType = byFolder.filter {
-                                    LibraryViewModel.matchesMediaFilter(it.mediaType, state.mediaFilter)
-                                }
-                                when (state.sortMode) {
-                                    LibrarySortMode.RECENT -> byType.sortedByDescending { it.addedAt }
-                                    LibrarySortMode.TITLE -> byType.sortedBy { it.title.lowercase() }
-                                    LibrarySortMode.RATING -> byType.sortedByDescending { it.imdbRating ?: 0f }
-                                    LibrarySortMode.YEAR -> byType.sortedByDescending { it.year ?: 0 }
-                                }
-                            }
+                            val shown = state.shownFavorites
 
                             if (state.favorites.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -384,7 +373,11 @@ fun LibraryScreen(
                                     verticalArrangement = Arrangement.spacedBy(spacing.md),
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    items(shown, key = { it.movieId }) { fav ->
+                                    items(
+                                        items = shown,
+                                        key = { it.movieId },
+                                        contentType = { "favorite_card" }
+                                    ) { fav ->
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             PosterCard(
                                                 item = CatalogItem(
@@ -395,6 +388,7 @@ fun LibraryScreen(
                                                     posterUrl = fav.posterUrl,
                                                     imdbRating = fav.imdbRating
                                                 ),
+                                                posterWidth = gridPosterWidth,
                                                 onClick = { viewModel.openMovie(fav.movieId, fav.mediaType) }
                                             )
                                             if (isEditMode) {
@@ -422,17 +416,13 @@ fun LibraryScreen(
                     }
 
                     2 -> {
-                        val shownDownloads = remember(state.downloads, state.downloadFilter) {
-                            state.downloads.filter {
-                                LibraryViewModel.matchesDownloadFilter(it.status, state.downloadFilter)
-                            }
-                        }
+                        val shownDownloads = state.shownDownloads
 
                         if (state.downloads.isEmpty()) {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                if (state.volumes.isNotEmpty()) {
+                                if (state.volumesSummary.isNotBlank()) {
                                     StorageVolumesLine(
-                                        volumes = state.volumes,
+                                        summary = state.volumesSummary,
                                         modifier = Modifier.padding(
                                             horizontal = layoutMetrics.horizontalPadding,
                                             vertical = spacing.sm
@@ -458,15 +448,19 @@ fun LibraryScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                if (state.volumes.isNotEmpty()) {
-                                    item(key = "volumes") {
-                                        StorageVolumesLine(volumes = state.volumes)
+                                if (state.volumesSummary.isNotBlank()) {
+                                    item(key = "volumes", contentType = "volumes_summary") {
+                                        StorageVolumesLine(summary = state.volumesSummary)
                                     }
                                 }
 
-                                item(key = "download_filters") {
+                                item(key = "download_filters", contentType = "filter_bar") {
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(DownloadStatusFilter.entries, key = { it.name }) { df ->
+                                        items(
+                                            items = DownloadStatusFilter.entries,
+                                            key = { it.name },
+                                            contentType = { "filter_chip" }
+                                        ) { df ->
                                             CinematicFilterChip(
                                                 selected = state.downloadFilter == df,
                                                 onClick = { viewModel.selectDownloadFilter(df) },
@@ -477,7 +471,7 @@ fun LibraryScreen(
                                 }
 
                                 if (shownDownloads.isEmpty()) {
-                                    item(key = "empty_filtered_downloads") {
+                                    item(key = "empty_filtered_downloads", contentType = "empty_state") {
                                         CinematicStatePanel(
                                             icon = Icons.Outlined.Download,
                                             title = "Нет загрузок с выбранным статусом",
@@ -486,7 +480,11 @@ fun LibraryScreen(
                                         )
                                     }
                                 } else {
-                                    items(shownDownloads, key = { it.id }) { dl ->
+                                    items(
+                                        items = shownDownloads,
+                                        key = { it.id },
+                                        contentType = { "download_card" }
+                                    ) { dl ->
                                         DownloadItemCard(
                                             dl = dl,
                                             onPlay = { viewModel.playOffline(dl) },
@@ -551,14 +549,18 @@ private fun LibraryFilterAndSortBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        items(LibraryMediaFilter.entries, key = { it.name }) { filter ->
+        items(
+            items = LibraryMediaFilter.entries,
+            key = { it.name },
+            contentType = { "filter_chip" }
+        ) { filter ->
             CinematicFilterChip(
                 selected = mediaFilter == filter,
                 onClick = { onSelectMediaFilter(filter) },
                 label = filter.label
             )
         }
-        item(key = "sort_dropdown") {
+        item(key = "sort_dropdown", contentType = "sort_dropdown") {
             Box {
                 OutlinedButton(
                     onClick = { showSortMenu = true },
@@ -597,15 +599,11 @@ private fun LibraryFilterAndSortBar(
 
 @Composable
 private fun StorageVolumesLine(
-    volumes: List<org.openstream.player.data.offline.StorageVolumeInfo>,
+    summary: String,
     modifier: Modifier = Modifier
 ) {
-    val volSummary = volumes.joinToString(" · ") { v ->
-        val gb = v.freeBytes / (1024.0 * 1024.0 * 1024.0)
-        String.format(Locale.forLanguageTag("ru-RU"), "%s: %.1f ГБ свободно", v.label, gb)
-    }
     Text(
-        text = volSummary,
+        text = summary,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier
@@ -662,10 +660,13 @@ private fun DownloadItemCard(
                 MediaImage(
                     url = dl.localPosterPath ?: dl.posterUrl,
                     contentDescription = dl.title,
+                    targetWidth = 52.dp,
+                    targetHeight = 78.dp,
                     contentScale = ContentScale.Crop,
                     placeholderIcon = Icons.Outlined.Movie,
                     placeholderIconSize = 24.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    crossfadeEnabled = false,
                     modifier = Modifier
                         .width(52.dp)
                         .aspectRatio(2f / 3f)

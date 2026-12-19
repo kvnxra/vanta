@@ -59,6 +59,7 @@ import org.openstream.player.core.designsystem.LocalWindowLayoutMetrics
 import org.openstream.player.player.PlayerActivity
 import org.openstream.player.ui.components.AdaptiveContentContainer
 import org.openstream.player.ui.components.CinematicFilterChip
+import org.openstream.player.ui.components.safeStartActivity
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -77,7 +78,10 @@ fun SourceInspectorScreen(
         viewModel.effects.collect { effect ->
             when (effect) {
                 is SourceInspectorEffect.LaunchPlayer -> {
-                    context.startActivity(PlayerActivity.createIntent(context, effect.request))
+                    context.safeStartActivity(
+                        PlayerActivity.createIntent(context, effect.request),
+                        "Не удалось открыть плеер"
+                    )
                 }
                 is SourceInspectorEffect.CopyUrl -> {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

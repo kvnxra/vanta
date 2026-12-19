@@ -1,8 +1,10 @@
 package org.openstream.player.player
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import org.openstream.player.data.local.DownloadSourceType
 
+@Immutable
 @Serializable
 data class PlayerEpisodeEntry(
     val season: Int = 0,
@@ -13,6 +15,7 @@ data class PlayerEpisodeEntry(
     val torrentFileIndex: Int? = null
 )
 
+@Immutable
 @Serializable
 data class PlayerExternalSubEntry(
     val label: String,
@@ -21,6 +24,7 @@ data class PlayerExternalSubEntry(
     val isDefault: Boolean = false
 )
 
+@Immutable
 @Serializable
 data class PlayerLaunchRequest(
     val movieId: String,

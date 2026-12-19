@@ -71,9 +71,21 @@ class AppContainer(context: Context) {
         .dns(dnsResolver)
         .addInterceptor(CommonHeadersInterceptor())
         .addInterceptor(mirrorSelector.catalogInterceptor)
-        .addInterceptor(PosterLoggingInterceptor())
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .apply {
+            if (BuildConfig.DEBUG) {
+                addInterceptor(PosterLoggingInterceptor())
+            }
+        }
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    val torrServeHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -136,7 +148,7 @@ class AppContainer(context: Context) {
     )
 
     val torrServeEngine = TorrServeEngine(appContext)
-    val torrServeClient = TorrServeClient(baseHttpClient)
+    val torrServeClient = TorrServeClient(torrServeHttpClient)
     val torrServeManager = TorrServeManager(
         context = appContext,
         engine = torrServeEngine,

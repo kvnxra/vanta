@@ -99,6 +99,9 @@ class PlayerActivity : ComponentActivity() {
 
     private lateinit var launchRequest: PlayerLaunchRequest
     private val uiState = MutableStateFlow(PlayerUiState())
+    private val positionMsState = mutableLongStateOf(0L)
+    private val durationMsState = mutableLongStateOf(0L)
+    private val bufferedPositionMsState = mutableLongStateOf(0L)
 
     private var exoPlayer: ExoPlayer? = null
     private var playerViewRef: PlayerView? = null
@@ -239,6 +242,8 @@ class PlayerActivity : ComponentActivity() {
 
                     PlayerHudOverlay(
                         state = state,
+                        positionMsProvider = { positionMsState.longValue },
+                        durationMsProvider = { durationMsState.longValue },
                         onUserInteraction = {
                             lastInteractionMs = System.currentTimeMillis()
                         },
@@ -265,13 +270,13 @@ class PlayerActivity : ComponentActivity() {
                             exoPlayer?.let { p ->
                                 val target = (p.currentPosition + deltaMs).coerceIn(0L, p.duration.coerceAtLeast(0L))
                                 p.seekTo(target)
-                                uiState.update { it.copy(positionMs = target) }
+                                positionMsState.longValue = target
                             }
                         },
                         onSeekTo = { posMs ->
                             lastInteractionMs = System.currentTimeMillis()
                             exoPlayer?.seekTo(posMs)
-                            uiState.update { it.copy(positionMs = posMs) }
+                            positionMsState.longValue = posMs
                         },
                         onSelectQuality = ::selectQuality,
                         onSelectAudio = ::selectAudioTrack,
@@ -443,11 +448,9 @@ class PlayerActivity : ComponentActivity() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val buffering = playbackState == Player.STATE_BUFFERING
+                durationMsState.longValue = player.duration.coerceAtLeast(0L)
                 uiState.update {
-                    it.copy(
-                        isBuffering = buffering,
-                        durationMs = player.duration.coerceAtLeast(0L)
-                    )
+                    it.copy(isBuffering = buffering)
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     saveProgressNow(markWatchedIfNearEnd = true)
@@ -886,13 +889,9 @@ class PlayerActivity : ComponentActivity() {
             while (isActive) {
                 delay(1000L)
                 val p = exoPlayer ?: continue
-                uiState.update {
-                    it.copy(
-                        positionMs = p.currentPosition.coerceAtLeast(0L),
-                        durationMs = p.duration.coerceAtLeast(0L),
-                        bufferedPositionMs = p.bufferedPosition.coerceAtLeast(0L)
-                    )
-                }
+                positionMsState.longValue = p.currentPosition.coerceAtLeast(0L)
+                durationMsState.longValue = p.duration.coerceAtLeast(0L)
+                bufferedPositionMsState.longValue = p.bufferedPosition.coerceAtLeast(0L)
                 saveTick++
                 if (saveTick >= 5 && p.isPlaying) {
                     saveTick = 0

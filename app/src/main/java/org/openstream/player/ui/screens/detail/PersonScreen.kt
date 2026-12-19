@@ -58,6 +58,7 @@ import org.openstream.player.ui.components.CinematicSectionHeader
 import org.openstream.player.ui.components.CinematicStatePanel
 import org.openstream.player.ui.components.MediaImage
 import org.openstream.player.ui.components.PosterCard
+import org.openstream.player.ui.components.rememberGridPosterWidth
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,6 +138,12 @@ fun PersonScreen(
 
             else -> {
                 val person = state.person!!
+                val uniqueCredits = remember(person.credits) {
+                    person.credits.distinctBy { "${it.mediaType.apiValue}_${it.id}" }.toList()
+                }
+                val gridPosterWidth = rememberGridPosterWidth()
+                val photoWidth = if (layoutMetrics.isCompact) 110.dp else 136.dp
+                val photoHeight = photoWidth / spacing.posterAspectRatio
                 AdaptiveContentContainer(
                     modifier = Modifier
                         .fillMaxSize()
@@ -152,17 +159,24 @@ fun PersonScreen(
                         verticalArrangement = Arrangement.spacedBy(spacing.md),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(
+                            key = "person_header",
+                            contentType = "person_header",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
                             Column(verticalArrangement = Arrangement.spacedBy(spacing.md)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                     MediaImage(
                                         url = person.photoUrl,
                                         contentDescription = person.name,
+                                        targetWidth = photoWidth,
+                                        targetHeight = photoHeight,
                                         contentScale = ContentScale.Crop,
                                         placeholderIcon = Icons.Outlined.Person,
                                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        crossfadeEnabled = false,
                                         modifier = Modifier
-                                            .width(if (layoutMetrics.isCompact) 110.dp else 136.dp)
+                                            .width(photoWidth)
                                             .aspectRatio(spacing.posterAspectRatio)
                                             .clip(shapeTokens.poster)
                                     )
@@ -257,9 +271,14 @@ fun PersonScreen(
                             }
                         }
 
-                        items(person.credits, key = { it.id }) { credit ->
+                        items(
+                            items = uniqueCredits,
+                            key = { "${it.mediaType.apiValue}_${it.id}" },
+                            contentType = { "poster_card" }
+                        ) { credit ->
                             PosterCard(
                                 item = credit,
+                                posterWidth = gridPosterWidth,
                                 onClick = { viewModel.onCreditClick(credit) }
                             )
                         }

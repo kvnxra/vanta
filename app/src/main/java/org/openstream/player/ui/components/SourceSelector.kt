@@ -1,6 +1,7 @@
 package org.openstream.player.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,8 +16,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Download
@@ -41,10 +44,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +56,7 @@ import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
 import org.openstream.player.core.model.StreamVoiceGrouping
 import org.openstream.player.core.model.StreamVoiceOption
 
+@Immutable
 data class StreamErrorNotice(
     val message: String,
     val failedProvider: String,
@@ -64,106 +66,98 @@ data class StreamErrorNotice(
 )
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun SourceSelector(
-    voices: List<StreamVoiceOption>,
+fun LazyListScope.sourceSelectorItems(
+    groupedVoices: List<StreamVoiceOption>,
+    providers: List<String>,
+    filteredVoices: List<StreamVoiceOption>,
+    selectedProvider: String,
+    localQuality: String,
     hasTorrents: Boolean,
     errorNotice: StreamErrorNotice?,
-    selectedQuality: String = "",
-    lastPlayedVoiceKey: String? = null,
-    onSelectQuality: (String) -> Unit = {},
+    lastPlayedVoiceKey: String?,
+    onSelectQuality: (String) -> Unit,
+    onSelectProvider: (String) -> Unit,
     onPlayVoice: (StreamVoiceOption) -> Unit,
     onDownloadVoice: (StreamVoiceOption) -> Unit,
     onRetryWithNewSessionId: (String) -> Unit,
     onSwitchToTorrents: () -> Unit,
-    modifier: Modifier = Modifier
+    itemModifier: Modifier = Modifier
 ) {
-    val groupedVoices = remember(voices) { StreamVoiceGrouping.groupVoices(voices) }
-    val qualityChips = remember(groupedVoices) {
-        listOf("Все") + listOf("1080p", "720p", "480p", "360p")
-    }
-    var localQuality by remember(selectedQuality) {
-        mutableStateOf(selectedQuality.ifBlank { "Все" })
-    }
-
-    val providers = remember(groupedVoices) {
-        listOf("Все") + groupedVoices.map { it.provider }.distinct()
-    }
-    var selectedProvider by remember(providers) { mutableStateOf("Все") }
-
-    val filteredVoices = remember(groupedVoices, selectedProvider, localQuality) {
-        groupedVoices.filter { voice ->
-            val providerMatches = selectedProvider == "Все" || voice.provider == selectedProvider
-            val qualityMatches = localQuality == "Все" || StreamVoiceGrouping.supportsQuality(voice, localQuality)
-            providerMatches && qualityMatches
-        }
-    }
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (errorNotice != null) {
-            StreamErrorBanner(
-                voices = groupedVoices,
-                hasTorrents = hasTorrents,
-                errorNotice = errorNotice,
-                onRetryWithNewSessionId = onRetryWithNewSessionId,
-                onSelectProvider = { selectedProvider = it },
-                onSwitchToTorrents = onSwitchToTorrents
-            )
-        }
-
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
+    item(key = "source_controls", contentType = "source_controls") {
+        Column(
+            modifier = itemModifier.padding(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(qualityChips, key = { it }) { q ->
-                CinematicFilterChip(
-                    selected = localQuality.equals(q, ignoreCase = true),
-                    onClick = {
-                        val next = if (q == "Все") "" else q
-                        localQuality = q
-                        onSelectQuality(next)
-                    },
-                    label = q
+            if (errorNotice != null) {
+                StreamErrorBanner(
+                    voices = groupedVoices,
+                    hasTorrents = hasTorrents,
+                    errorNotice = errorNotice,
+                    onRetryWithNewSessionId = onRetryWithNewSessionId,
+                    onSelectProvider = onSelectProvider,
+                    onSwitchToTorrents = onSwitchToTorrents
+                )
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(
+                    items = STANDARD_QUALITY_CHIPS,
+                    key = { "sq_$it" },
+                    contentType = { "quality_chip" }
+                ) { q ->
+                    CinematicFilterChip(
+                        selected = localQuality.equals(q, ignoreCase = true),
+                        onClick = { onSelectQuality(q) },
+                        label = q
+                    )
+                }
+            }
+
+            if (providers.size > 2) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    providers.forEach { p ->
+                        CinematicFilterChip(
+                            selected = selectedProvider == p,
+                            onClick = { onSelectProvider(p) },
+                            label = p
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (filteredVoices.isEmpty()) {
+        item(key = "source_empty", contentType = "source_empty") {
+            Box(modifier = itemModifier.padding(bottom = 12.dp)) {
+                CinematicStatePanel(
+                    icon = Icons.Outlined.Subtitles,
+                    title = "Озвучки не найдены",
+                    description = "Для выбранного сочетания качества и балансера нет доступных потоков."
                 )
             }
         }
-
-        if (providers.size > 2) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                providers.forEach { p ->
-                    CinematicFilterChip(
-                        selected = selectedProvider == p,
-                        onClick = { selectedProvider = p },
-                        label = p
-                    )
-                }
-            }
-        }
-
-        if (filteredVoices.isEmpty()) {
-            CinematicStatePanel(
-                icon = Icons.Outlined.Subtitles,
-                title = "Озвучки не найдены",
-                description = "Для выбранного сочетания качества и балансера нет доступных потоков."
-            )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                filteredVoices.forEach { voice ->
-                    val isLastPlayed = isMatchingVoice(voice, lastPlayedVoiceKey)
-                    VoiceGroupCard(
-                        voice = voice,
-                        isLastPlayed = isLastPlayed,
-                        selectedQuality = localQuality.takeIf { it != "Все" },
-                        onPlay = { onPlayVoice(voice) },
-                        onDownload = { onDownloadVoice(voice) }
-                    )
-                }
+    } else {
+        itemsIndexed(
+            items = filteredVoices,
+            key = { idx, v -> "v_${v.label}|${v.provider}|${v.playbackKey}_$idx" },
+            contentType = { _, _ -> "voice_card" }
+        ) { _, voice ->
+            val isLastPlayed = isMatchingVoice(voice, lastPlayedVoiceKey)
+            Box(modifier = itemModifier.padding(bottom = 10.dp)) {
+                VoiceGroupCard(
+                    voice = voice,
+                    isLastPlayed = isLastPlayed,
+                    selectedQuality = localQuality.takeIf { it != "Все" },
+                    onPlay = { onPlayVoice(voice) },
+                    onDownload = { onDownloadVoice(voice) }
+                )
             }
         }
     }
@@ -188,7 +182,7 @@ fun SourcePickerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shapeTokens = LocalOpenStreamShapeTokens.current
-    val groupedVoices = remember(voices) { StreamVoiceGrouping.groupVoices(voices) }
+    val groupedVoices = remember(voices) { StreamVoiceGrouping.groupVoices(voices).toList() }
     val qualityOptions = remember(groupedVoices) {
         val base = listOf("1080p", "720p", "480p", "360p")
         val extras = groupedVoices
@@ -197,12 +191,12 @@ fun SourcePickerSheet(
             .distinct()
             .sortedDescending()
             .map { "${it}p" }
-        extras + base
+        (extras + base).toList()
     }
     val activeQuality = selectedQuality.trim()
     val filteredVoices = remember(groupedVoices, activeQuality) {
         if (activeQuality.isBlank()) groupedVoices
-        else groupedVoices.filter { StreamVoiceGrouping.supportsQuality(it, activeQuality) }
+        else groupedVoices.filter { StreamVoiceGrouping.supportsQuality(it, activeQuality) }.toList()
     }
 
     ModalBottomSheet(
@@ -259,14 +253,18 @@ fun SourcePickerSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    item(key = "all") {
+                    item(key = "all", contentType = "quality_chip") {
                         CinematicFilterChip(
                             selected = activeQuality.isBlank(),
                             onClick = { onSelectQuality("") },
                             label = "Все"
                         )
                     }
-                    items(qualityOptions, key = { it }) { q ->
+                    items(
+                        items = qualityOptions,
+                        key = { "pq_$it" },
+                        contentType = { "quality_chip" }
+                    ) { q ->
                         val isSelected = activeQuality.equals(q, ignoreCase = true)
                         CinematicFilterChip(
                             selected = isSelected,
@@ -304,10 +302,11 @@ fun SourcePickerSheet(
                         contentPadding = PaddingValues(bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(
+                        itemsIndexed(
                             items = filteredVoices,
-                            key = { "${it.label}|${it.provider}|${it.playbackKey}" }
-                        ) { voice ->
+                            key = { idx, v -> "pv_${v.label}|${v.provider}|${v.playbackKey}_$idx" },
+                            contentType = { _, _ -> "voice_card" }
+                        ) { _, voice ->
                             val isLastPlayed = isMatchingVoice(voice, lastPlayedVoiceKey)
                             VoiceGroupCard(
                                 voice = voice,
@@ -469,7 +468,7 @@ private fun StreamErrorBanner(
         }
         (fromVoices + errorNotice.alternativeProviders.filter { alt ->
             !alt.equals(errorNotice.failedProvider, ignoreCase = true)
-        }).distinct()
+        }).distinct().toList()
     }
 
     Surface(
@@ -534,6 +533,8 @@ private fun StreamErrorBanner(
         }
     }
 }
+
+private val STANDARD_QUALITY_CHIPS = listOf("Все", "1080p", "720p", "480p", "360p")
 
 private fun isMatchingVoice(voice: StreamVoiceOption, storedKey: String?): Boolean {
     if (storedKey.isNullOrBlank()) return false

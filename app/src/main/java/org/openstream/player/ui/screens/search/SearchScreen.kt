@@ -78,6 +78,8 @@ import org.openstream.player.ui.components.CinematicStatePanel
 import org.openstream.player.ui.components.FilterSheet
 import org.openstream.player.ui.components.LazyTorrentList
 import org.openstream.player.ui.components.PosterCard
+import org.openstream.player.ui.components.rememberGridPosterWidth
+import org.openstream.player.ui.components.safeStartActivity
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -94,6 +96,7 @@ fun SearchScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showFilterSheet by remember { mutableStateOf(false) }
+    val gridPosterWidth = rememberGridPosterWidth()
 
     val hasActiveFilter = remember(state.filter, state.selectedMediaType) {
         state.selectedMediaType != null ||
@@ -111,7 +114,10 @@ fun SearchScreen(
                 is SearchEffect.OpenMovie -> onOpenMovie(effect.movieId, effect.mediaType)
                 is SearchEffect.OpenPerson -> onOpenPerson(effect.personId)
                 is SearchEffect.LaunchPlayer -> {
-                    context.startActivity(PlayerActivity.createIntent(context, effect.request))
+                    context.safeStartActivity(
+                        PlayerActivity.createIntent(context, effect.request),
+                        "Не удалось открыть плеер"
+                    )
                 }
                 is SearchEffect.Toast -> {
                     Toast.makeText(context, effect.message, Toast.LENGTH_SHORT).show()
@@ -339,28 +345,28 @@ fun SearchScreen(
                                 contentPadding = PaddingValues(vertical = 2.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                item(key = "type_all") {
+                                item(key = "type_all", contentType = "filter_chip") {
                                     CinematicFilterChip(
                                         selected = state.selectedMediaType == null,
                                         onClick = { viewModel.selectMediaType(null) },
                                         label = "Все"
                                     )
                                 }
-                                item(key = "type_movie") {
+                                item(key = "type_movie", contentType = "filter_chip") {
                                     CinematicFilterChip(
                                         selected = state.selectedMediaType == MediaType.MOVIE,
                                         onClick = { viewModel.selectMediaType(MediaType.MOVIE) },
                                         label = "Фильмы"
                                     )
                                 }
-                                item(key = "type_series") {
+                                item(key = "type_series", contentType = "filter_chip") {
                                     CinematicFilterChip(
                                         selected = state.selectedMediaType == MediaType.SERIES,
                                         onClick = { viewModel.selectMediaType(MediaType.SERIES) },
                                         label = "Сериалы"
                                     )
                                 }
-                                item(key = "sort_rating") {
+                                item(key = "sort_rating", contentType = "filter_chip") {
                                     val isRatingSort = state.filter.sort == "rating"
                                     CinematicFilterChip(
                                         selected = isRatingSort,
@@ -371,7 +377,7 @@ fun SearchScreen(
                                         label = "По рейтингу"
                                     )
                                 }
-                                item(key = "sort_year") {
+                                item(key = "sort_year", contentType = "filter_chip") {
                                     val isYearSort = state.filter.sort == "year"
                                     CinematicFilterChip(
                                         selected = isYearSort,
@@ -423,12 +429,20 @@ fun SearchScreen(
                                         modifier = Modifier.fillMaxSize()
                                     ) {
                                         if (state.persons.isNotEmpty()) {
-                                            item(span = { GridItemSpan(maxLineSpan) }, key = "persons_row") {
+                                            item(
+                                                span = { GridItemSpan(maxLineSpan) },
+                                                key = "persons_row",
+                                                contentType = "persons_row"
+                                            ) {
                                                 LazyRow(
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                     contentPadding = PaddingValues(vertical = 4.dp)
                                                 ) {
-                                                    items(state.persons, key = { it.id }) { person ->
+                                                    items(
+                                                        items = state.persons,
+                                                        key = { it.id },
+                                                        contentType = { "person_chip" }
+                                                    ) { person ->
                                                         Surface(
                                                             onClick = { viewModel.openPerson(person) },
                                                             shape = shapeTokens.control,
@@ -457,9 +471,14 @@ fun SearchScreen(
                                             }
                                         }
 
-                                        items(state.movies, key = { it.id }) { movie ->
+                                        items(
+                                            items = state.movies,
+                                            key = { "${it.mediaType.apiValue}_${it.id}" },
+                                            contentType = { "poster_card" }
+                                        ) { movie ->
                                             PosterCard(
                                                 item = movie,
+                                                posterWidth = gridPosterWidth,
                                                 ratingSource = state.filter.ratingSource,
                                                 onClick = { viewModel.openMovie(movie) }
                                             )
