@@ -55,6 +55,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -79,6 +81,7 @@ import org.openstream.player.core.model.ResolvedStream
 import org.openstream.player.data.local.DecoderPreference
 import org.openstream.player.data.local.DownloadSourceType
 import org.openstream.player.data.local.EpisodeWatchEntity
+import org.openstream.player.data.local.SubtitleDelayEntity
 import org.openstream.player.data.local.WatchHistoryEntity
 import org.openstream.player.data.local.WatchProgressEntity
 import org.openstream.player.data.resolver.VideoCodecSupport
@@ -121,6 +124,7 @@ class PlayerActivity : ComponentActivity() {
     private var collapsAudioLabels: Map<Int, String> = emptyMap()
     private var dvFallbackAttempted = false
     private var reserveFallbackAttempted = false
+    private val subtitleDelayController = SubtitleDelayController()
 
     private var tickerJob: Job? = null
     private var adSkipJob: Job? = null
@@ -272,12 +276,14 @@ class PlayerActivity : ComponentActivity() {
                             lastInteractionMs = System.currentTimeMillis()
                             exoPlayer?.let { p ->
                                 val target = (p.currentPosition + deltaMs).coerceIn(0L, p.duration.coerceAtLeast(0L))
+                                clearSubtitleViewCues()
                                 p.seekTo(target)
                                 positionMsState.longValue = target
                             }
                         },
                         onSeekTo = { posMs ->
                             lastInteractionMs = System.currentTimeMillis()
+                            clearSubtitleViewCues()
                             exoPlayer?.seekTo(posMs)
                             positionMsState.longValue = posMs
                         },
@@ -382,6 +388,10 @@ class PlayerActivity : ComponentActivity() {
                                 appContainer.settingsDataStore.setSubtitleAppearance(scalePercent, colorLabel, bgMode)
                             }
                         },
+                        onSubtitleDelayChange = { delayMs ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            updateSubtitleDelay(delayMs)
+                        },
                         onVolumeAdjustDelta = ::adjustVolumeDelta,
                         onBoostChange = ::applyVolumeBoost,
                         onBrightnessAdjustDelta = ::adjustBrightnessDelta,
@@ -401,13 +411,37 @@ class PlayerActivity : ComponentActivity() {
         startCurrentMedia()
     }
 
+    private fun createMediaSourceFactory(
+        dataSourceFactory: DefaultDataSource.Factory
+    ): DefaultMediaSourceFactory {
+        val baseExtractors = DefaultExtractorsFactory()
+            .setSubtitleParserFactory(DefaultSubtitleParserFactory())
+            .experimentalSetTextTrackTranscodingEnabled(true)
+        val offsetExtractors = OffsetExtractorsFactory(
+            delayController = subtitleDelayController,
+            baseFactory = baseExtractors
+        )
+        val offsetSubtitleParserFactory = OffsetSubtitleParserFactory(
+            delayController = subtitleDelayController,
+            delegate = DefaultSubtitleParserFactory()
+        )
+        return DefaultMediaSourceFactory(dataSourceFactory, offsetExtractors)
+            .setSubtitleParserFactory(offsetSubtitleParserFactory)
+            .experimentalParseSubtitlesDuringExtraction(true)
+    }
+
     private fun initPlayer(
         decoderPreference: DecoderPreference = appContainer.currentSettings.decoderPreference,
         dolbyDecoderMode: String = appContainer.currentSettings.dolbyDecoderMode
     ) {
         val displaySupportsDv = currentDisplaySupportsDolbyVision()
+        val hasHardwareHevc = VideoCodecSupport.hasHardwareHevc()
         val extMode = when {
-            decoderPreference == DecoderPreference.PREFER_FFMPEG || !displaySupportsDv ->
+            decoderPreference == DecoderPreference.PREFER_FFMPEG ->
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            !displaySupportsDv && hasHardwareHevc ->
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            !displaySupportsDv ->
                 DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
             dolbyDecoderMode == "FFmpeg" ->
                 DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
@@ -417,12 +451,14 @@ class PlayerActivity : ComponentActivity() {
 
         val renderersFactory = FfmpegRenderersFactory(this)
             .setExtensionRendererMode(extMode)
+            .setEnableDecoderFallback(true)
+            .setAllowedVideoJoiningTimeMs(5000L)
 
         val okHttpDsFactory = OkHttpDataSource.Factory(appContainer.baseHttpClient)
         val dataSourceFactory = DefaultDataSource.Factory(this, okHttpDsFactory)
 
         val player = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(createMediaSourceFactory(dataSourceFactory))
             .build()
 
         if (!displaySupportsDv) {
@@ -473,6 +509,18 @@ class PlayerActivity : ComponentActivity() {
 
             override fun onTracksChanged(tracks: Tracks) {
                 refreshTrackLists(tracks)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                ) {
+                    clearSubtitleViewCues()
+                }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -536,6 +584,7 @@ class PlayerActivity : ComponentActivity() {
         val speed = uiState.value.playbackSpeed
 
         releaseAudioEffects()
+        clearSubtitleViewCues()
         tickerJob?.cancel()
         adSkipJob?.cancel()
         oldPlayer?.release()
@@ -601,6 +650,9 @@ class PlayerActivity : ComponentActivity() {
 
             val localPath = ep?.localMediaPath ?: launchRequest.initialLocalPath
             if (!localPath.isNullOrBlank()) {
+                val delayKey = SubtitleDelayEntity.buildMovieKey(launchRequest.movieId)
+                val savedDelayMs = appContainer.libraryDao.getSubtitleDelayMs(delayKey) ?: 0L
+                applySubtitleDelayState(savedDelayMs)
                 val subs = launchRequest.externalSubtitles.map {
                     ExternalSubtitle(it.label, it.language, it.url, it.isDefault)
                 }
@@ -684,11 +736,23 @@ class PlayerActivity : ComponentActivity() {
                     resumePos
                 }
 
+                val delayKey = if (resolvedHash.isNotBlank() && targetFileId > 0) {
+                    SubtitleDelayEntity.buildTorrentKey(resolvedHash, targetFileId)
+                } else {
+                    SubtitleDelayEntity.buildMovieKey(launchRequest.movieId)
+                }
+                val savedDelayMs = appContainer.libraryDao.getSubtitleDelayMs(delayKey) ?: 0L
+                applySubtitleDelayState(savedDelayMs)
+
                 val streamUrl = client.buildStreamPlayUrl(resolvedHash.ifBlank { magnet }, targetFileId)
                 startTorrBufferMonitor(resolvedHash, magnet)
                 playUrl(streamUrl, emptyMap(), emptyList(), torrentResumePos)
                 return@launch
             }
+
+            val savedMovieDelayMs = appContainer.libraryDao
+                .getSubtitleDelayMs(SubtitleDelayEntity.buildMovieKey(launchRequest.movieId)) ?: 0L
+            applySubtitleDelayState(savedMovieDelayMs)
 
             val directUrl = launchRequest.directStreamUrl?.takeIf { it.isNotBlank() }
             if (directUrl != null && ep == null) {
@@ -745,7 +809,7 @@ class PlayerActivity : ComponentActivity() {
         if (headers.isNotEmpty()) {
             okHttpFactory.setDefaultRequestProperties(headers)
         }
-        val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, okHttpFactory))
+        val mediaSourceFactory = createMediaSourceFactory(DefaultDataSource.Factory(this, okHttpFactory))
 
         val subConfigs = subtitles.map { sub ->
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
@@ -767,6 +831,7 @@ class PlayerActivity : ComponentActivity() {
         }
 
         val player = exoPlayer ?: return
+        clearSubtitleViewCues()
         player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItem))
         player.prepare()
         if (startPositionMs > 0L) {
@@ -943,15 +1008,64 @@ class PlayerActivity : ComponentActivity() {
 
     private fun selectSubtitleTrack(option: PlayerTrackOption?) {
         val player = exoPlayer ?: return
+        clearSubtitleViewCues()
         val builder = player.trackSelectionParameters.buildUpon()
         if (option == null) {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
         } else {
             val group = player.currentTracks.groups.getOrNull(option.groupIndex) ?: return
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
         }
         player.trackSelectionParameters = builder.build()
+        if (option != null) {
+            player.seekTo(player.currentPosition.coerceAtLeast(0L))
+        }
+    }
+
+    private fun clearSubtitleViewCues() {
+        playerViewRef?.subtitleView?.setCues(emptyList())
+    }
+
+    private fun currentSubtitleDelayKey(): String {
+        val isTorrent = launchRequest.sourceType == DownloadSourceType.TORRENT.name
+        val tHash = currentTorrentHash.orEmpty().lowercase(Locale.ROOT)
+        val tFileId = currentTorrentFileId
+        return if (isTorrent && tHash.isNotBlank() && tFileId > 0) {
+            SubtitleDelayEntity.buildTorrentKey(tHash, tFileId)
+        } else {
+            SubtitleDelayEntity.buildMovieKey(launchRequest.movieId)
+        }
+    }
+
+    private fun applySubtitleDelayState(delayMs: Long) {
+        val clamped = subtitleDelayController.setDelayMs(delayMs)
+        uiState.update { it.copy(subtitleDelayMs = clamped) }
+    }
+
+    private fun updateSubtitleDelay(delayMs: Long) {
+        val clamped = subtitleDelayController.setDelayMs(delayMs)
+        uiState.update { it.copy(subtitleDelayMs = clamped) }
+        clearSubtitleViewCues()
+        exoPlayer?.let { player ->
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            player.seekTo(pos)
+        }
+        val key = currentSubtitleDelayKey()
+        lifecycleScope.launch(Dispatchers.IO) {
+            if (clamped == 0L) {
+                appContainer.libraryDao.deleteSubtitleDelay(key)
+            } else {
+                appContainer.libraryDao.upsertSubtitleDelay(
+                    SubtitleDelayEntity(
+                        delayKey = key,
+                        delayMs = clamped,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
     }
 
     private fun loadEpisodeByIndex(index: Int) {
@@ -1100,7 +1214,8 @@ class PlayerActivity : ComponentActivity() {
 
     private fun enableDolbyVisionHevcFallback() {
         val player = exoPlayer ?: return
-        val pos = player.currentPosition
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        clearSubtitleViewCues()
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
             .setPreferredVideoMimeType(MimeTypes.VIDEO_H265)

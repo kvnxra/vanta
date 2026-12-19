@@ -3,6 +3,7 @@ package org.openstream.player.ui.screens.settings
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.openstream.player.BuildConfig
 import org.openstream.player.core.model.DeviceIdStrategy
 import org.openstream.player.core.model.SessionIdProvider
 import org.openstream.player.data.local.AppSettings
@@ -28,6 +30,11 @@ import org.openstream.player.data.torrserver.TorrServeClient
 import org.openstream.player.data.torrserver.TorrServeEngine
 import org.openstream.player.data.torrserver.TorrServeManager
 import org.openstream.player.data.torrserver.TorrServeStatus
+import org.openstream.player.data.update.AppUpdateCheckResult
+import org.openstream.player.data.update.AppUpdateChecker
+import org.openstream.player.data.update.AppUpdateInstaller
+import org.openstream.player.data.update.UpdateDownloadState
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -39,7 +46,10 @@ data class SettingsUiState(
     val externalPingResult: String? = null,
     val availableMirrors: List<String> = MirrorSelector.CATALOG_MIRRORS,
     val isRefreshingMirrors: Boolean = false,
-    val mirrorsStatusMessage: String? = null
+    val mirrorsStatusMessage: String? = null,
+    val isCheckingUpdates: Boolean = false,
+    val updateCheckResult: AppUpdateCheckResult? = null,
+    val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle
 )
 
 sealed interface SettingsEffect {
@@ -53,8 +63,12 @@ class SettingsViewModel(
     private val torrServeEngine: TorrServeEngine,
     private val torrServeClient: TorrServeClient,
     private val backupManager: LibraryBackupManager,
-    private val compatRepository: CompatMediaRepository
+    private val compatRepository: CompatMediaRepository,
+    private val appUpdateChecker: AppUpdateChecker,
+    private val appUpdateInstaller: AppUpdateInstaller
 ) : ViewModel() {
+
+    private var updateDownloadJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         SettingsUiState(currentDeviceId = sessionIdProvider.currentSessionId())
@@ -71,14 +85,16 @@ class SettingsViewModel(
                 settingsDataStore.settingsFlow,
                 settingsDataStore.homeSectionsFlow,
                 torrServeEngine.status,
-                compatRepository.catalogMirrorsFlow
-            ) { settings, homeSections, torrStatus, mirrors ->
+                compatRepository.catalogMirrorsFlow,
+                appUpdateInstaller.downloadState
+            ) { settings, homeSections, torrStatus, mirrors, downloadState ->
                 _uiState.value.copy(
                     settings = settings,
                     homeSections = homeSections,
                     torrStatus = torrStatus,
                     currentDeviceId = sessionIdProvider.currentSessionId(),
-                    availableMirrors = mirrors
+                    availableMirrors = mirrors,
+                    updateDownloadState = downloadState
                 )
             }.collect { next ->
                 _uiState.value = next
@@ -117,6 +133,79 @@ class SettingsViewModel(
 
     fun setAutoSkipAds(enabled: Boolean) = launchEdit {
         settingsDataStore.setAutoSkipAds(enabled)
+    }
+
+    fun setAutoCheckUpdatesEnabled(enabled: Boolean) = launchEdit {
+        settingsDataStore.setAutoCheckUpdatesEnabled(enabled)
+    }
+
+    fun checkForUpdates() {
+        if (_uiState.value.isCheckingUpdates) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingUpdates = true) }
+            val result = appUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            if (result !is AppUpdateCheckResult.Error) {
+                settingsDataStore.setLastUpdateCheckAtMs(System.currentTimeMillis())
+            }
+            _uiState.update {
+                it.copy(
+                    isCheckingUpdates = false,
+                    updateCheckResult = result
+                )
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_uiState.value.updateDownloadState !is UpdateDownloadState.Downloading) {
+            appUpdateInstaller.resetState()
+        }
+        _uiState.update { it.copy(updateCheckResult = null) }
+    }
+
+    fun snoozeUpdateFor24Hours() = launchEdit {
+        settingsDataStore.snoozeUpdateFor24Hours()
+        _uiState.update { it.copy(updateCheckResult = null) }
+        _effects.send(SettingsEffect.Toast("Напоминание об обновлении отложено на 24 часа"))
+    }
+
+    fun downloadAndInstallUpdate(context: Context, update: AppUpdateCheckResult.UpdateAvailable) {
+        if (_uiState.value.updateDownloadState is UpdateDownloadState.Downloading) return
+        val appCtx = context.applicationContext
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            appUpdateInstaller.downloadApk(
+                apkUrl = update.apkUrl,
+                versionName = update.latestVersion,
+                expectedSizeBytes = update.apkSizeBytes
+            ).onSuccess { apkFile ->
+                val started = appUpdateInstaller.installApk(appCtx, apkFile)
+                if (!started && !appUpdateInstaller.canInstallPackages()) {
+                    _effects.send(
+                        SettingsEffect.Toast("Разрешите установку из этого источника и нажмите «Установить»")
+                    )
+                }
+            }.onFailure { err ->
+                _effects.send(SettingsEffect.Toast(err.message ?: "Не удалось скачать обновление"))
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        appUpdateInstaller.cancelDownload()
+    }
+
+    fun installDownloadedUpdate(context: Context, filePath: String) {
+        val started = appUpdateInstaller.installApk(context, File(filePath))
+        if (!started && !appUpdateInstaller.canInstallPackages()) {
+            viewModelScope.launch {
+                _effects.send(
+                    SettingsEffect.Toast("Разрешите установку из этого источника и повторите")
+                )
+            }
+        }
     }
 
     fun setUseExternalTorrServer(enabled: Boolean) = launchEdit {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -210,6 +212,7 @@ data class PlayerUiState(
     val subtitleScalePercent: Int = 100,
     val subtitleColor: String = "Белый",
     val subtitleBgMode: String = "Полупрозрачный",
+    val subtitleDelayMs: Long = 0L,
     val qualities: List<PlayerQualityOption> = emptyList(),
     val audioTracks: List<PlayerTrackOption> = emptyList(),
     val subtitleTracks: List<PlayerTrackOption> = emptyList(),
@@ -291,6 +294,7 @@ fun PlayerHudOverlay(
     onHudAutoHideSecondsChange: (Int) -> Unit,
     onAlwaysShowClockChange: (Boolean) -> Unit,
     onSubtitleAppearanceChange: (Int, String, String) -> Unit,
+    onSubtitleDelayChange: (Long) -> Unit,
     onVolumeAdjustDelta: (Float) -> Unit,
     onBoostChange: (Int) -> Unit,
     onBrightnessAdjustDelta: (Float) -> Unit,
@@ -320,7 +324,8 @@ fun PlayerHudOverlay(
     val latestDurationProvider by rememberUpdatedState(durationMsProvider)
 
     val isLivePreviewSubmenu = activeSidePage == PlayerSidePage.SCALE ||
-        activeSidePage == PlayerSidePage.SUBTITLE_APPEARANCE
+        activeSidePage == PlayerSidePage.SUBTITLE_APPEARANCE ||
+        activeSidePage == PlayerSidePage.SUBTITLES
 
     val showPauseDim = !state.playWhenReady &&
         !state.isBuffering &&
@@ -498,52 +503,26 @@ fun PlayerHudOverlay(
             )
         }
 
-        // Buffering overlay: keeps active Play/Pause button + compact torrent status row with icons
-        if (state.isBuffering && state.errorMessage == null && activeSidePage == PlayerSidePage.NONE) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(76.dp),
-                        strokeWidth = 3.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = semanticColors.playerOverlaySurface,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(),
-                                role = Role.Button,
-                                onClick = {
-                                    onUserInteraction()
-                                    onPlayPause()
-                                }
-                            )
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (state.playWhenReady) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                contentDescription = if (state.playWhenReady) "Пауза" else "Воспроизвести",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (state.isTorrent) {
+        // Buffering overlay when HUD is hidden or locked (when HUD is visible & unlocked it lives inside the HUD Column flow)
+        if (state.isBuffering && state.errorMessage == null && activeSidePage == PlayerSidePage.NONE &&
+            (!state.isHudVisible || state.isLocked)
+        ) {
+            if (state.isTorrent) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 16.dp, start = 76.dp, end = 92.dp)
+                ) {
                     TorrentStatusCompactRow(state = state)
                 }
             }
+            BufferingPlayPauseControl(
+                state = state,
+                onUserInteraction = onUserInteraction,
+                onPlayPause = onPlayPause,
+                modifier = Modifier.align(Alignment.Center)
+            )
         }
 
         // Persistent clock when alwaysShowClock == true and HUD hidden/locked
@@ -706,10 +685,10 @@ fun PlayerHudOverlay(
                         )
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Top Bar: exactly 3 items — Back, Lock, Clock
+                    // Top Bar: Back, Lock, Clock
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -732,14 +711,31 @@ fun PlayerHudOverlay(
                         PlayerClockBadge(verticalPadding = 6.dp)
                     }
 
-                    // Center controls (hidden during buffering because buffering overlay shows active Play/Pause)
+                    // Torrent status pill in explicit vertical flow beneath the top bar
+                    if (state.isTorrent && state.isBuffering && state.errorMessage == null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TorrentStatusCompactRow(state = state)
+                        }
+                    }
+
+                    // Center controls (buffering spinner or playback controls in dedicated free slot)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!state.isBuffering && state.errorMessage == null) {
+                        if (state.isBuffering && state.errorMessage == null) {
+                            BufferingPlayPauseControl(
+                                state = state,
+                                onUserInteraction = onUserInteraction,
+                                onPlayPause = onPlayPause
+                            )
+                        } else if (state.errorMessage == null) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(20.dp)
@@ -1042,7 +1038,12 @@ fun PlayerHudOverlay(
                                     scalePercent = state.subtitleScalePercent,
                                     colorLabel = state.subtitleColor,
                                     bgMode = state.subtitleBgMode,
-                                    onChange = onSubtitleAppearanceChange
+                                    subtitleDelayMs = state.subtitleDelayMs,
+                                    onChange = onSubtitleAppearanceChange,
+                                    onDelayChange = { delayMs ->
+                                        onUserInteraction()
+                                        onSubtitleDelayChange(delayMs)
+                                    }
                                 )
 
                                 PlayerSidePage.AUTO_HIDE -> AutoHideSubmenuContent(
@@ -1074,9 +1075,14 @@ fun PlayerHudOverlay(
 
                                 PlayerSidePage.SUBTITLES -> SubtitlesSubmenuContent(
                                     subtitleTracks = state.subtitleTracks,
+                                    subtitleDelayMs = state.subtitleDelayMs,
                                     onSelect = { sub ->
                                         onSelectSubtitle(sub)
                                         closeSideSheet()
+                                    },
+                                    onDelayChange = { delayMs ->
+                                        onUserInteraction()
+                                        onSubtitleDelayChange(delayMs)
                                     }
                                 )
 
@@ -1132,6 +1138,51 @@ private fun SeekFeedbackPill(
 }
 
 @Composable
+private fun BufferingPlayPauseControl(
+    state: PlayerUiState,
+    onUserInteraction: () -> Unit,
+    onPlayPause: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val semanticColors = LocalOpenStreamColors.current
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(72.dp),
+            strokeWidth = 3.dp,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Surface(
+            shape = CircleShape,
+            color = semanticColors.playerOverlaySurface,
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClick = {
+                        onUserInteraction()
+                        onPlayPause()
+                    }
+                )
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (state.playWhenReady) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                    contentDescription = if (state.playWhenReady) "Пауза" else "Воспроизвести",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TorrentStatusCompactRow(state: PlayerUiState) {
     val semanticColors = LocalOpenStreamColors.current
     val shapeTokens = LocalOpenStreamShapeTokens.current
@@ -1145,7 +1196,9 @@ private fun TorrentStatusCompactRow(state: PlayerUiState) {
         color = semanticColors.playerOverlaySurface
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1185,7 +1238,8 @@ private fun TorrentMetricChip(
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1586,7 +1640,9 @@ private fun SubtitleAppearanceSubmenuContent(
     scalePercent: Int,
     colorLabel: String,
     bgMode: String,
-    onChange: (Int, String, String) -> Unit
+    subtitleDelayMs: Long,
+    onChange: (Int, String, String) -> Unit,
+    onDelayChange: (Long) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1670,6 +1726,16 @@ private fun SubtitleAppearanceSubmenuContent(
                 )
             }
         }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(top = 4.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        )
+
+        SubtitleSyncPanel(
+            delayMs = subtitleDelayMs,
+            onDelayChange = onDelayChange
+        )
     }
 }
 
@@ -1804,7 +1870,9 @@ private fun AudioSubmenuContent(
 @Composable
 private fun SubtitlesSubmenuContent(
     subtitleTracks: List<PlayerTrackOption>,
-    onSelect: (PlayerTrackOption?) -> Unit
+    subtitleDelayMs: Long,
+    onSelect: (PlayerTrackOption?) -> Unit,
+    onDelayChange: (Long) -> Unit
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item(key = "subs_off", contentType = "subtitle_row") {
@@ -1825,7 +1893,104 @@ private fun SubtitlesSubmenuContent(
                 onClick = { onSelect(sub) }
             )
         }
+        item(key = "subtitle_sync_panel", contentType = "subtitle_sync") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                SubtitleSyncPanel(
+                    delayMs = subtitleDelayMs,
+                    onDelayChange = onDelayChange
+                )
+            }
+        }
     }
+}
+
+@Composable
+private fun SubtitleSyncPanel(
+    delayMs: Long,
+    onDelayChange: (Long) -> Unit
+) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SettingSectionTitle("Синхронизация субтитров")
+            TextButton(
+                onClick = { onDelayChange(0L) },
+                enabled = delayMs != 0L,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("Сброс")
+            }
+        }
+
+        Surface(
+            shape = shapeTokens.control,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = formatSubtitleDelayLabel(delayMs),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (delayMs == 0L) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                -SubtitleDelayController.STEP_COARSE_MS to "-0.5 с",
+                -SubtitleDelayController.STEP_FINE_MS to "-0.1 с",
+                SubtitleDelayController.STEP_FINE_MS to "+0.1 с",
+                SubtitleDelayController.STEP_COARSE_MS to "+0.5 с"
+            ).forEach { (deltaMs, label) ->
+                OutlinedButton(
+                    onClick = {
+                        onDelayChange(SubtitleDelayController.clampDelayMs(delayMs + deltaMs))
+                    },
+                    shape = shapeTokens.control,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun formatSubtitleDelayLabel(delayMs: Long): String {
+    if (delayMs == 0L) return "0.0 с"
+    val seconds = delayMs / 1000.0
+    return String.format(Locale.US, "%+.1f с", seconds)
 }
 
 @Composable

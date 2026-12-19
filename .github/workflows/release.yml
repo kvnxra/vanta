@@ -1,0 +1,150 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to build and release (e.g. v1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version from tag
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Invalid tag format '$TAG'. Expected v<major>.<minor>.<patch>."
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          VERSION_NAME="${TAG#v}"
+          VERSION_CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "Resolved TAG=${TAG}, VERSION_NAME=${VERSION_NAME}, VERSION_CODE=${VERSION_CODE}"
+
+      - name: Validate release signing secrets and decode keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          MISSING=()
+          [ -z "$RELEASE_KEYSTORE_BASE64" ] && MISSING+=("RELEASE_KEYSTORE_BASE64")
+          [ -z "$RELEASE_KEYSTORE_PASSWORD" ] && MISSING+=("RELEASE_KEYSTORE_PASSWORD")
+          [ -z "$RELEASE_KEY_ALIAS" ] && MISSING+=("RELEASE_KEY_ALIAS")
+          [ -z "$RELEASE_KEY_PASSWORD" ] && MISSING+=("RELEASE_KEY_PASSWORD")
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Missing required release signing secrets: ${MISSING[*]}"
+            exit 1
+          fi
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > app/release.jks
+          if [ ! -s app/release.jks ]; then
+            echo "::error::Decoded app/release.jks is empty."
+            exit 1
+          fi
+          echo "RELEASE_KEYSTORE_FILE=$GITHUB_WORKSPACE/app/release.jks" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Download TorrServer arm64 binary
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          curl -fL --retry 3 --retry-delay 5 \
+            https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-android-arm64 \
+            -o app/src/main/jniLibs/arm64-v8a/libtorrserver.so
+          chmod +x app/src/main/jniLibs/arm64-v8a/libtorrserver.so
+          ls -lh app/src/main/jniLibs/arm64-v8a/libtorrserver.so
+
+      - name: Run unit tests and build signed Release APK
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          ./gradlew testDebugUnitTest assembleRelease \
+            -PversionName="$VERSION_NAME" \
+            -PversionCode="$VERSION_CODE"
+
+      - name: Prepare release APK asset
+        run: |
+          SRC="app/build/outputs/apk/release/app-release.apk"
+          DST="vanta-v${VERSION_NAME}-release.apk"
+          if [ ! -f "$SRC" ]; then
+            echo "::error::Expected APK not found at $SRC"
+            exit 1
+          fi
+          mv "$SRC" "$DST"
+          echo "RELEASE_APK=${DST}" >> "$GITHUB_ENV"
+          ls -lh "$DST"
+
+      - name: Extract release notes from tag annotation
+        run: |
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          fi
+          TAG_NOTES="$(git tag -l --format='%(contents)' "$TAG")"
+          if [ -n "$(printf '%s' "$TAG_NOTES" | tr -d '[:space:]')" ]; then
+            printf '%s\n' "$TAG_NOTES" > release_notes.md
+            echo "HAS_TAG_NOTES=true" >> "$GITHUB_ENV"
+            echo "Using annotated tag message for release notes."
+          else
+            echo "HAS_TAG_NOTES=false" >> "$GITHUB_ENV"
+            echo "Tag annotation is empty; enabling GitHub auto-generated release notes."
+          fi
+
+      - name: Publish GitHub Release (from tag notes)
+        if: env.HAS_TAG_NOTES == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Vanta ${{ env.TAG }}
+          body_path: release_notes.md
+          generate_release_notes: false
+          files: ${{ env.RELEASE_APK }}
+
+      - name: Publish GitHub Release (auto-generated notes)
+        if: env.HAS_TAG_NOTES != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Vanta ${{ env.TAG }}
+          generate_release_notes: true
+          files: ${{ env.RELEASE_APK }}
+
+      - name: Clean up sensitive and temporary files
+        if: always()
+        run: rm -f app/release.jks release_notes.md

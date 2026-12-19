@@ -178,7 +178,10 @@ data class AppSettings(
     val alwaysShowClock: Boolean = false,
     val playerResizeMode: String = "По умолчанию",
     val preferredStreamQuality: String = "",
-    val autoSkipAds: Boolean = true
+    val autoSkipAds: Boolean = true,
+    val autoCheckUpdatesEnabled: Boolean = true,
+    val lastUpdateCheckAtMs: Long = 0L,
+    val updateSnoozedUntilMs: Long = 0L
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -225,7 +228,10 @@ class SettingsDataStore(private val context: Context) {
             alwaysShowClock = prefs[Keys.ALWAYS_SHOW_CLOCK] ?: false,
             playerResizeMode = prefs[Keys.PLAYER_RESIZE_MODE] ?: "По умолчанию",
             preferredStreamQuality = prefs[Keys.PREFERRED_STREAM_QUALITY] ?: "",
-            autoSkipAds = prefs[Keys.AUTO_SKIP_ADS] ?: true
+            autoSkipAds = prefs[Keys.AUTO_SKIP_ADS] ?: true,
+            autoCheckUpdatesEnabled = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            lastUpdateCheckAtMs = prefs[Keys.LAST_UPDATE_CHECK_AT] ?: 0L,
+            updateSnoozedUntilMs = prefs[Keys.UPDATE_SNOOZED_UNTIL] ?: 0L
         )
     }
 
@@ -286,6 +292,17 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setAlwaysShowClock(enabled: Boolean) = edit { it[Keys.ALWAYS_SHOW_CLOCK] = enabled }
     suspend fun setPlayerResizeMode(mode: String) = edit { it[Keys.PLAYER_RESIZE_MODE] = mode }
     suspend fun setAutoSkipAds(enabled: Boolean) = edit { it[Keys.AUTO_SKIP_ADS] = enabled }
+    suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
+        edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+    suspend fun setLastUpdateCheckAtMs(timestampMs: Long) = withContext(Dispatchers.IO) {
+        edit { it[Keys.LAST_UPDATE_CHECK_AT] = timestampMs }
+    }
+    suspend fun setUpdateSnoozedUntilMs(timestampMs: Long) = withContext(Dispatchers.IO) {
+        edit { it[Keys.UPDATE_SNOOZED_UNTIL] = timestampMs }
+    }
+    suspend fun snoozeUpdateFor24Hours(nowMs: Long = System.currentTimeMillis()) =
+        setUpdateSnoozedUntilMs(nowMs + UPDATE_SNOOZE_DURATION_MS)
 
     private val playbackPrefs by lazy {
         context.getSharedPreferences("vanta_playback_memory", Context.MODE_PRIVATE)
@@ -427,9 +444,14 @@ class SettingsDataStore(private val context: Context) {
         val PLAYER_RESIZE_MODE = stringPreferencesKey("player_resize_mode")
         val PREFERRED_STREAM_QUALITY = stringPreferencesKey("preferred_stream_quality")
         val AUTO_SKIP_ADS = booleanPreferencesKey("auto_skip_ads")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val LAST_UPDATE_CHECK_AT = longPreferencesKey("last_update_check_at")
+        val UPDATE_SNOOZED_UNTIL = longPreferencesKey("update_snoozed_until")
     }
 
     companion object {
         private const val KEY_HOME_SECTIONS = "home_sections_json"
+        const val UPDATE_CHECK_INTERVAL_MS: Long = 24L * 60L * 60L * 1000L
+        const val UPDATE_SNOOZE_DURATION_MS: Long = 24L * 60L * 60L * 1000L
     }
 }

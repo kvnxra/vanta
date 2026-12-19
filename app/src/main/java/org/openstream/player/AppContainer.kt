@@ -5,7 +5,11 @@ import androidx.room.Room
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import org.openstream.player.core.model.DefaultSessionIdProvider
@@ -37,6 +41,9 @@ import org.openstream.player.data.resolver.StreamResolver
 import org.openstream.player.data.torrserver.TorrServeClient
 import org.openstream.player.data.torrserver.TorrServeEngine
 import org.openstream.player.data.torrserver.TorrServeManager
+import org.openstream.player.data.update.AppUpdateCheckResult
+import org.openstream.player.data.update.AppUpdateChecker
+import org.openstream.player.data.update.AppUpdateInstaller
 import java.util.concurrent.TimeUnit
 
 class AppContainer(context: Context) {
@@ -50,7 +57,7 @@ class AppContainer(context: Context) {
         AppDatabase::class.java,
         "openstream_player.db"
     )
-        .addMigrations(AppDatabase.MIGRATION_1_2)
+        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
         .build()
     val libraryDao = database.libraryDao()
     val backupManager = LibraryBackupManager(libraryDao)
@@ -171,7 +178,47 @@ class AppContainer(context: Context) {
         torrServeManager = torrServeManager
     )
 
+    val appUpdateChecker = AppUpdateChecker()
+    val appUpdateInstaller = AppUpdateInstaller(appContext)
+
+    private val _availableUpdateFlow = MutableStateFlow<AppUpdateCheckResult.UpdateAvailable?>(null)
+    val availableUpdateFlow: StateFlow<AppUpdateCheckResult.UpdateAvailable?> =
+        _availableUpdateFlow.asStateFlow()
+
+    fun dismissAvailableUpdate() {
+        _availableUpdateFlow.value = null
+    }
+
+    fun snoozeAvailableUpdate() {
+        _availableUpdateFlow.value = null
+        appScope.launch {
+            settingsDataStore.snoozeUpdateFor24Hours()
+        }
+    }
+
     init {
+        appScope.launch {
+            val initialSettings = runCatching { settingsDataStore.settingsFlow.first() }.getOrNull()
+                ?: return@launch
+            if (!initialSettings.autoCheckUpdatesEnabled) return@launch
+            val now = System.currentTimeMillis()
+            if (!AppUpdateChecker.shouldRunAutoCheck(
+                    lastCheckAtMs = initialSettings.lastUpdateCheckAtMs,
+                    nowMs = now,
+                    snoozedUntilMs = initialSettings.updateSnoozedUntilMs,
+                    intervalMs = SettingsDataStore.UPDATE_CHECK_INTERVAL_MS
+                )
+            ) {
+                return@launch
+            }
+            val result = appUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            if (result !is AppUpdateCheckResult.Error) {
+                settingsDataStore.setLastUpdateCheckAtMs(now)
+            }
+            if (result is AppUpdateCheckResult.UpdateAvailable) {
+                _availableUpdateFlow.value = result
+            }
+        }
         appScope.launch {
             if (libraryDao.getFoldersOnce().none { it.id == FavoriteItemEntity.DEFAULT_FOLDER_ID }) {
                 libraryDao.upsertFolder(

@@ -7,6 +7,12 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
+    <style name="Theme.Vanta.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/vanta_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_vanta_mark</item>
+        <item name="postSplashScreenTheme">@style/Theme.OpenStream</item>
+    </style>
+
     <style name="Theme.OpenStream.Player" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/player_black</item>
         <item name="android:windowFullscreen">true</item>

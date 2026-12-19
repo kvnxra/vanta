@@ -26,7 +26,12 @@ import org.openstream.player.data.local.DownloadStatus
 import org.openstream.player.data.local.EpisodeWatchEntity
 import org.openstream.player.data.local.HomeSectionConfigCodec
 import org.openstream.player.data.local.HomeSectionId
+import org.openstream.player.data.local.SubtitleDelayEntity
 import org.openstream.player.data.local.WatchProgressEntity
+import org.openstream.player.data.update.AppUpdateChecker
+import org.openstream.player.data.update.ChangelogBlock
+import org.openstream.player.data.update.ChangelogParser
+import org.openstream.player.data.update.GitHubReleaseAssetDto
 import org.openstream.player.data.offline.OfflineDownloader
 import org.openstream.player.data.torrserver.TorrFileStat
 import org.openstream.player.data.torrserver.TorrServeClient
@@ -53,6 +58,8 @@ import org.openstream.player.data.resolver.AllohaVeoResolver
 import org.openstream.player.data.resolver.CollapsResolver
 import org.openstream.player.player.PlayerTrackDeduplicator
 import org.openstream.player.player.PlayerTrackOption
+import org.openstream.player.player.SubtitleDelayController
+import org.openstream.player.player.formatSubtitleDelayLabel
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -856,5 +863,142 @@ class ProtocolUnitTests {
         assertTrue(selector.applyCachedMirrorsJson(mirrorsJson, gson))
         assertTrue(selector.availableCatalogMirrors().contains("spider9.example"))
         assertTrue(dns.isManagedHost("spider9.example"))
+    }
+
+    @Test
+    fun subtitleDelayController_shiftsPositiveNegativeClampsZeroAndRespectsBounds() {
+        val controller = SubtitleDelayController()
+        assertEquals(0L, controller.getDelayMs())
+        assertEquals("0.0 с", formatSubtitleDelayLabel(0L))
+
+        // Positive shift (+500 ms)
+        assertEquals(500L, controller.setDelayMs(500L))
+        assertEquals(500_000L, controller.getDelayUs())
+        assertEquals(2_500_000L, controller.shiftTimeUs(2_000_000L))
+        assertEquals("+0.5 с", formatSubtitleDelayLabel(500L))
+
+        // Negative shift (-700 ms) with lower bound 0
+        assertEquals(-700L, controller.setDelayMs(-700L))
+        assertEquals(-700_000L, controller.getDelayUs())
+        assertEquals(1_300_000L, controller.shiftTimeUs(2_000_000L))
+        assertEquals(0L, controller.shiftTimeUs(300_000L))
+        assertEquals("-0.7 с", formatSubtitleDelayLabel(-700L))
+
+        // TIME_UNSET sentinel stays untouched
+        assertEquals(
+            SubtitleDelayController.TIME_UNSET_SENTINEL,
+            controller.shiftTimeUs(SubtitleDelayController.TIME_UNSET_SENTINEL)
+        )
+
+        // Bounds clamped to -10_000..+10_000 ms
+        assertEquals(10_000L, controller.setDelayMs(25_000L))
+        assertEquals(-10_000L, controller.setDelayMs(-15_500L))
+
+        // Deterministic persistence keys
+        assertEquals(
+            "torrent|abcdef012345|4",
+            SubtitleDelayEntity.buildTorrentKey(" ABCDEF012345 ", 4)
+        )
+        assertEquals(
+            "movie|550",
+            SubtitleDelayEntity.buildMovieKey(" 550 ")
+        )
+    }
+
+    @Test
+    fun appUpdateChecker_comparesSemverAndSelectsReleaseApk() {
+        assertEquals("1.2.3", AppUpdateChecker.normalizeVersion("v1.2.3"))
+        assertEquals("1.2.3", AppUpdateChecker.normalizeVersion("V1.2.3"))
+        assertEquals(0, AppUpdateChecker.compareSemver("v1.2.3", "1.2.3"))
+        assertTrue(AppUpdateChecker.isNewerVersion("v1.2.4", "1.2.3"))
+        assertTrue(AppUpdateChecker.isNewerVersion("v2.0.0", "1.9.9"))
+        assertFalse(AppUpdateChecker.isNewerVersion("v1.2.3", "1.2.3"))
+        assertFalse(AppUpdateChecker.isNewerVersion("v1.0.9", "1.1.0"))
+        assertTrue(AppUpdateChecker.isNewerVersion("v1.10.0", "1.2.0"))
+
+        val assets = listOf(
+            GitHubReleaseAssetDto(
+                name = "checksums.txt",
+                size = 128L,
+                browserDownloadUrl = "https://example.com/checksums.txt"
+            ),
+            GitHubReleaseAssetDto(
+                name = "vanta-v1.2.0-debug.apk",
+                size = 50_000_000L,
+                browserDownloadUrl = "https://example.com/vanta-debug.apk"
+            ),
+            GitHubReleaseAssetDto(
+                name = "vanta-v1.2.0-arm64.apk",
+                size = 42_000_000L,
+                browserDownloadUrl = "https://example.com/vanta-arm64.apk"
+            ),
+            GitHubReleaseAssetDto(
+                name = "vanta-v1.2.0-release.apk",
+                size = 40_000_000L,
+                browserDownloadUrl = "https://example.com/vanta-release.apk"
+            )
+        )
+        val picked = AppUpdateChecker.selectBestApkAsset(assets)
+        assertNotNull(picked)
+        assertEquals("vanta-v1.2.0-release.apk", picked!!.name)
+
+        // Fallback when release asset absent -> prefers arm64 over debug
+        val fallbackPicked = AppUpdateChecker.selectBestApkAsset(assets.dropLast(1))
+        assertEquals("vanta-v1.2.0-arm64.apk", fallbackPicked?.name)
+
+        // No APK assets -> null
+        assertNull(AppUpdateChecker.selectBestApkAsset(listOf(assets.first())))
+    }
+
+    @Test
+    fun changelogParser_convertsMarkdownToCleanBlocks() {
+        val markdown = """
+            ## Что нового
+            - Исправлен **HUD** торрента в [плеере](https://example.com)
+            * Добавлена `subtitleDelayMs` и сброс `0.0 с`
+            1. Подключён `core-splashscreen`
+            ---
+            Обычный абзац с *курсивом*
+            и продолжением строки.
+        """.trimIndent()
+
+        val blocks = ChangelogParser.parse(markdown)
+        assertEquals(
+            listOf(
+                ChangelogBlock.Heading("Что нового", level = 2),
+                ChangelogBlock.Bullet("Исправлен HUD торрента в плеере"),
+                ChangelogBlock.Bullet("Добавлена subtitleDelayMs и сброс 0.0 с"),
+                ChangelogBlock.Bullet("Подключён core-splashscreen"),
+                ChangelogBlock.Paragraph("Обычный абзац с курсивом и продолжением строки.")
+            ),
+            blocks
+        )
+        assertTrue(ChangelogParser.parse("   \n  ").isEmpty())
+    }
+
+    @Test
+    fun appUpdateChecker_respects24HourSnoozeAndAutoCheckInterval() {
+        val dayMs = AppUpdateChecker.AUTO_CHECK_INTERVAL_MS
+        val now = 10_000_000_000L
+        val snoozedUntil = now + AppUpdateChecker.SNOOZE_DURATION_MS
+
+        assertTrue(AppUpdateChecker.isSnoozed(snoozedUntil, now))
+        assertTrue(AppUpdateChecker.isSnoozed(snoozedUntil, snoozedUntil - 1L))
+        assertFalse(AppUpdateChecker.isSnoozed(snoozedUntil, snoozedUntil))
+        assertFalse(AppUpdateChecker.isSnoozed(snoozedUntil, snoozedUntil + 1L))
+
+        // First launch (never checked) runs auto-check when not snoozed
+        assertTrue(AppUpdateChecker.shouldRunAutoCheck(lastCheckAtMs = 0L, nowMs = now))
+        // Snoozed blocks auto-check even if never checked
+        assertFalse(
+            AppUpdateChecker.shouldRunAutoCheck(
+                lastCheckAtMs = 0L,
+                nowMs = now,
+                snoozedUntilMs = snoozedUntil
+            )
+        )
+        // Checked 23h ago -> skip; checked 24h ago -> run
+        assertFalse(AppUpdateChecker.shouldRunAutoCheck(lastCheckAtMs = now - dayMs + 1000L, nowMs = now))
+        assertTrue(AppUpdateChecker.shouldRunAutoCheck(lastCheckAtMs = now - dayMs, nowMs = now))
     }
 }

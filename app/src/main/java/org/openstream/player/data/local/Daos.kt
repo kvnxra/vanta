@@ -128,6 +128,15 @@ interface LibraryDao {
 
     @Query("DELETE FROM search_history")
     suspend fun clearSearchHistory()
+
+    @Query("SELECT delayMs FROM subtitle_delays WHERE delayKey = :key LIMIT 1")
+    suspend fun getSubtitleDelayMs(key: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSubtitleDelay(entity: SubtitleDelayEntity)
+
+    @Query("DELETE FROM subtitle_delays WHERE delayKey = :key")
+    suspend fun deleteSubtitleDelay(key: String)
 }
 
 @Dao

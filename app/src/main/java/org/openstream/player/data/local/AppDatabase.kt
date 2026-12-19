@@ -15,9 +15,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WatchProgressEntity::class,
         EpisodeWatchEntity::class,
         SearchHistoryEntity::class,
-        OfflineDownloadEntity::class
+        OfflineDownloadEntity::class,
+        SubtitleDelayEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -34,13 +35,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `subtitle_delays` (`delayKey` TEXT NOT NULL, `delayMs` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`delayKey`))"
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "openstream_player.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

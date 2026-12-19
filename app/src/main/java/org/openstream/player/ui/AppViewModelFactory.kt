@@ -70,7 +70,9 @@ class AppViewModelFactory(
                     torrServeEngine = container.torrServeEngine,
                     torrServeClient = container.torrServeClient,
                     backupManager = container.backupManager,
-                    compatRepository = container.compatMediaRepository
+                    compatRepository = container.compatMediaRepository,
+                    appUpdateChecker = container.appUpdateChecker,
+                    appUpdateInstaller = container.appUpdateInstaller
                 ) as T
 
             modelClass.isAssignableFrom(SourceInspectorViewModel::class.java) ->

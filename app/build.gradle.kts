@@ -15,11 +15,21 @@ android {
     compileSdk = 36
 
     defaultConfig {
+        val propVersionName = (project.findProperty("versionName") as? String)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val propVersionCode = (project.findProperty("versionCode") as? String)
+            ?.trim()
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+
         applicationId = "org.openstream.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = propVersionCode ?: 100
+        versionName = propVersionName ?: "1.0.0"
+
+        buildConfigField("String", "GITHUB_REPO", "\"kvnxra/vanta\"")
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -122,6 +132,7 @@ ksp {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

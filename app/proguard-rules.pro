@@ -19,6 +19,7 @@
 -keep class org.openstream.player.data.local.HomeSectionId { *; }
 -keep class org.openstream.player.data.local.HomeSectionConfig { *; }
 -keep class org.openstream.player.data.local.HomeSectionConfigCodec { *; }
+-keep class org.openstream.player.data.update.** { *; }
 
 -dontwarn okhttp3.**
 -dontwarn retrofit2.**

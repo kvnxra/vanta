@@ -129,3 +129,19 @@ data class OfflineDownloadEntity(
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Immutable
+@Entity(tableName = "subtitle_delays")
+data class SubtitleDelayEntity(
+    @PrimaryKey val delayKey: String,
+    val delayMs: Long = 0L,
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        fun buildTorrentKey(infoHash: String, fileId: Int): String =
+            "torrent|${infoHash.trim().lowercase(Locale.ROOT)}|$fileId"
+
+        fun buildMovieKey(movieId: String): String =
+            "movie|${movieId.trim()}"
+    }
+}

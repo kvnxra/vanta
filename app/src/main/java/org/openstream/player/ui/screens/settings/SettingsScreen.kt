@@ -1,9 +1,12 @@
 package org.openstream.player.ui.screens.settings
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -17,18 +20,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.openstream.player.BuildConfig
 import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
 import org.openstream.player.core.designsystem.LocalOpenStreamSpacing
 import org.openstream.player.core.designsystem.LocalWindowLayoutMetrics
@@ -63,11 +73,16 @@ import org.openstream.player.data.network.DohMode
 import org.openstream.player.data.network.MirrorSelector
 import org.openstream.player.data.repository.CatalogSourceMode
 import org.openstream.player.data.torrserver.TorrServeStatus
+import org.openstream.player.data.update.AppUpdateCheckResult
+import org.openstream.player.data.update.ChangelogBlock
+import org.openstream.player.data.update.UpdateDownloadState
 import org.openstream.player.ui.components.AdaptiveContentContainer
 import org.openstream.player.ui.components.CinematicFilterChip
+import org.openstream.player.ui.components.safeStartActivity
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -600,6 +615,65 @@ fun SettingsScreen(
                     }
                 }
 
+                // Updates (OTA via GitHub Releases)
+                SettingsGroup("Обновления") {
+                    Surface(
+                        onClick = viewModel::checkForUpdates,
+                        enabled = !state.isCheckingUpdates,
+                        color = MaterialTheme.colorScheme.surfaceContainer
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 60.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Проверить обновления",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Текущая версия: ${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (state.isCheckingUpdates) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.SystemUpdate,
+                                    contentDescription = "Проверить обновления",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                    GroupDivider()
+                    SettingToggleRow(
+                        title = "Проверять обновления при запуске",
+                        subtitle = if (settings.autoCheckUpdatesEnabled) {
+                            "Включено · тихая проверка раз в сутки"
+                        } else {
+                            "Выключено"
+                        },
+                        checked = settings.autoCheckUpdatesEnabled,
+                        onCheckedChange = viewModel::setAutoCheckUpdatesEnabled
+                    )
+                }
+
                 // 6. Home sections constructor
                 HomeSectionsSettingsGroup(
                     sections = state.homeSections,
@@ -612,6 +686,29 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(spacing.lg))
             }
         }
+    }
+
+    state.updateCheckResult?.let { result ->
+        AppUpdateDialog(
+            result = result,
+            downloadState = state.updateDownloadState,
+            onDismiss = viewModel::dismissUpdateDialog,
+            onRetry = viewModel::checkForUpdates,
+            onDownloadAndInstall = { update ->
+                viewModel.downloadAndInstallUpdate(context, update)
+            },
+            onCancelDownload = viewModel::cancelUpdateDownload,
+            onInstallReady = { filePath ->
+                viewModel.installDownloadedUpdate(context, filePath)
+            },
+            onSnooze24h = viewModel::snoozeUpdateFor24Hours,
+            onOpenGitHub = { url ->
+                context.safeStartActivity(
+                    intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+                    errorMessage = "Не удалось открыть браузер"
+                )
+            }
+        )
     }
 }
 
@@ -839,5 +936,389 @@ private fun SettingToggleRow(
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange)
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AppUpdateDialog(
+    result: AppUpdateCheckResult,
+    downloadState: UpdateDownloadState,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    onDownloadAndInstall: (AppUpdateCheckResult.UpdateAvailable) -> Unit,
+    onCancelDownload: () -> Unit,
+    onInstallReady: (String) -> Unit,
+    onSnooze24h: () -> Unit,
+    onOpenGitHub: (String) -> Unit
+) {
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    var currentChangelogExpanded by remember(result) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (downloadState !is UpdateDownloadState.Downloading) onDismiss()
+        },
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = "Обновление",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            when (result) {
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = shapeTokens.chip,
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME} → v${result.latestVersion}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+
+                        val metaParts = buildList {
+                            formatReleaseDate(result.publishedAt)?.let { add("Дата: $it") }
+                            if (result.apkSizeBytes > 0L) {
+                                add("APK: ${formatApkSize(result.apkSizeBytes)}")
+                            }
+                        }
+                        if (metaParts.isNotEmpty()) {
+                            Text(
+                                text = metaParts.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (result.changelogBlocks.isNotEmpty()) {
+                            Text(
+                                text = "Что нового",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Surface(
+                                shape = shapeTokens.control,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 220.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ChangelogBlocksView(blocks = result.changelogBlocks)
+                                }
+                            }
+                        }
+
+                        when (downloadState) {
+                            is UpdateDownloadState.Downloading -> {
+                                val pctText = downloadState.progress?.let {
+                                    "${(it * 100f).roundToInt()}%"
+                                }
+                                val sizeText = if (downloadState.totalBytes > 0L) {
+                                    "${formatApkSize(downloadState.downloadedBytes)} / ${formatApkSize(downloadState.totalBytes)}"
+                                } else {
+                                    formatApkSize(downloadState.downloadedBytes)
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val progressValue = downloadState.progress
+                                    if (progressValue != null) {
+                                        LinearProgressIndicator(
+                                            progress = { progressValue },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = listOfNotNull("Загрузка…", sizeText, pctText)
+                                                .joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            is UpdateDownloadState.ReadyToInstall -> {
+                                Text(
+                                    text = "APK загружен и готов к установке.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            is UpdateDownloadState.Error -> {
+                                Text(
+                                    text = downloadState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            UpdateDownloadState.Idle -> Unit
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            TextButton(onClick = onSnooze24h) {
+                                Text("Отложить на 24 часа")
+                            }
+                            TextButton(onClick = { onOpenGitHub(result.releasePageUrl) }) {
+                                Text("Открыть на GitHub")
+                            }
+                        }
+                    }
+                }
+
+                is AppUpdateCheckResult.UpToDate -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Установлена последняя версия (${result.currentVersion})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (result.currentChangelog.isNotEmpty()) {
+                            Surface(
+                                shape = shapeTokens.control,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                currentChangelogExpanded = !currentChangelogExpanded
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Изменения текущей версии",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Icon(
+                                            imageVector = if (currentChangelogExpanded) {
+                                                Icons.Outlined.ExpandLess
+                                            } else {
+                                                Icons.Outlined.ExpandMore
+                                            },
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    if (currentChangelogExpanded) {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 200.dp)
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            ChangelogBlocksView(blocks = result.currentChangelog)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is AppUpdateCheckResult.Error -> {
+                    Text(
+                        text = result.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            when (result) {
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    when (downloadState) {
+                        is UpdateDownloadState.Downloading -> {
+                            OutlinedButton(
+                                onClick = onCancelDownload,
+                                shape = shapeTokens.control
+                            ) {
+                                Text("Отмена")
+                            }
+                        }
+
+                        is UpdateDownloadState.ReadyToInstall -> {
+                            Button(
+                                onClick = { onInstallReady(downloadState.filePath) },
+                                shape = shapeTokens.control
+                            ) {
+                                Text("Установить")
+                            }
+                        }
+
+                        else -> {
+                            if (result.apkUrl.isNotBlank()) {
+                                Button(
+                                    onClick = { onDownloadAndInstall(result) },
+                                    shape = shapeTokens.control
+                                ) {
+                                    Text("Скачать и установить")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { onOpenGitHub(result.releasePageUrl) },
+                                    shape = shapeTokens.control
+                                ) {
+                                    Text("Открыть на GitHub")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is AppUpdateCheckResult.UpToDate -> {
+                    Button(
+                        onClick = onDismiss,
+                        shape = shapeTokens.control
+                    ) {
+                        Text("Закрыть")
+                    }
+                }
+
+                is AppUpdateCheckResult.Error -> {
+                    Button(
+                        onClick = onRetry,
+                        shape = shapeTokens.control
+                    ) {
+                        Text("Повторить")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            when (result) {
+                is AppUpdateCheckResult.Error -> {
+                    TextButton(onClick = onDismiss) {
+                        Text("Закрыть")
+                    }
+                }
+
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    if (downloadState !is UpdateDownloadState.Downloading) {
+                        TextButton(onClick = onDismiss) {
+                            Text("Закрыть")
+                        }
+                    }
+                }
+
+                is AppUpdateCheckResult.UpToDate -> Unit
+            }
+        }
+    )
+}
+
+@Composable
+private fun ChangelogBlocksView(blocks: List<ChangelogBlock>) {
+    blocks.forEach { block ->
+        when (block) {
+            is ChangelogBlock.Heading -> {
+                Text(
+                    text = block.text,
+                    style = if (block.level <= 2) {
+                        MaterialTheme.typography.titleSmall
+                    } else {
+                        MaterialTheme.typography.labelLarge
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            is ChangelogBlock.Bullet -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Text(
+                        text = "•",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = block.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            is ChangelogBlock.Paragraph -> {
+                Text(
+                    text = block.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+private fun formatApkSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 КБ"
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1.0) {
+        String.format(Locale.US, "%.1f МБ", mb)
+    } else {
+        String.format(Locale.US, "%.0f КБ", bytes / 1024.0)
+    }
+}
+
+private fun formatReleaseDate(isoTimestamp: String): String? {
+    val clean = isoTimestamp.trim()
+    if (clean.isEmpty()) return null
+    val parsed = runCatching {
+        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        parser.parse(clean)
+    }.getOrNull()
+    return if (parsed != null) {
+        SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(parsed)
+    } else {
+        clean.substringBefore('T').takeIf { it.isNotBlank() }
     }
 }

@@ -3,4 +3,5 @@
     <files-path name="offline_media" path="offline/" />
     <external-files-path name="ext_offline_media" path="offline/" />
     <cache-path name="backups" path="backups/" />
+    <cache-path name="updates" path="updates/" />
 </paths>
