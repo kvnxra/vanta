@@ -22,6 +22,11 @@ import org.openstream.player.core.designsystem.WindowLayoutMetrics
 import org.openstream.player.core.designsystem.WindowWidthClass
 import org.openstream.player.core.model.DefaultSessionIdProvider
 import org.openstream.player.data.local.DownloadStatus
+import org.openstream.player.data.local.EpisodeWatchEntity
+import org.openstream.player.data.local.WatchProgressEntity
+import org.openstream.player.data.offline.OfflineDownloader
+import org.openstream.player.data.torrserver.TorrFileStat
+import org.openstream.player.data.torrserver.TorrServeClient
 import org.openstream.player.ui.screens.library.DownloadStatusFilter
 import org.openstream.player.ui.screens.library.LibraryMediaFilter
 import org.openstream.player.ui.screens.library.LibraryViewModel
@@ -471,5 +476,77 @@ class ProtocolUnitTests {
         assertFalse(LibraryViewModel.matchesDownloadFilter(DownloadStatus.COMPLETED.name, DownloadStatusFilter.ACTIVE))
         assertTrue(LibraryViewModel.matchesDownloadFilter(DownloadStatus.COMPLETED.name, DownloadStatusFilter.COMPLETED))
         assertTrue(LibraryViewModel.matchesDownloadFilter(DownloadStatus.FAILED.name, DownloadStatusFilter.FAILED))
+    }
+
+    @Test
+    fun torrServeClient_filtersSamplesExtrasExtensionsAndSortsEpisodes() {
+        val rawFiles = listOf(
+            TorrFileStat(id = 1, path = "Show/Sample/sample.mkv", length = 45L * 1024L * 1024L),
+            TorrFileStat(id = 2, path = "Show/extras/trailer.mp4", length = 80L * 1024L * 1024L),
+            TorrFileStat(id = 3, path = "Show/poster.jpg", length = 2L * 1024L * 1024L),
+            TorrFileStat(id = 4, path = "Show/legacy.wmv", length = 500L * 1024L * 1024L),
+            TorrFileStat(id = 5, path = "Show/S01E03.1080p.WEB-DL.mkv", length = 1_200L * 1024L * 1024L),
+            TorrFileStat(id = 6, path = "Show/1x01.Pilot.mp4", length = 1_100L * 1024L * 1024L),
+            TorrFileStat(id = 7, path = "Show/Season 1/02.Second.avi", length = 950L * 1024L * 1024L),
+            TorrFileStat(id = 8, path = "Show/S02E01.Next.webm", length = 1_000L * 1024L * 1024L)
+        )
+
+        val sorted = TorrServeClient.filterAndSortVideoFiles(rawFiles)
+        assertEquals(listOf(6, 7, 5, 8), sorted.map { it.id })
+
+        val ep1 = TorrServeClient.parseEpisodeInfo("Show/1x01.Pilot.mp4")
+        assertEquals(1, ep1.seasonNumber)
+        assertEquals(1, ep1.episodeNumber)
+
+        val ep2 = TorrServeClient.parseEpisodeInfo("Show/Season 1/02.Second.avi")
+        assertEquals(1, ep2.seasonNumber)
+        assertEquals(2, ep2.episodeNumber)
+
+        val ep3 = TorrServeClient.parseEpisodeInfo("Show/S01E03.1080p.WEB-DL.mkv")
+        assertEquals(1, ep3.seasonNumber)
+        assertEquals(3, ep3.episodeNumber)
+
+        val bare = TorrServeClient.parseEpisodeInfo("03.mkv")
+        assertNull(bare.seasonNumber)
+        assertEquals(3, bare.episodeNumber)
+
+        assertEquals("MKV", TorrServeClient.containerFormatFromFileName("movie.MKV"))
+        assertEquals("M2TS", TorrServeClient.containerFormatFromFileName("00001.m2ts"))
+        assertNull(TorrServeClient.containerFormatFromFileName("poster.jpg"))
+    }
+
+    @Test
+    fun torrServeClient_singleMovieFiltersOutSampleFile() {
+        val movieFiles = listOf(
+            TorrFileStat(id = 1, path = "Movie.2025/Movie.2025.2160p.mkv", length = 12_000L * 1024L * 1024L),
+            TorrFileStat(id = 2, path = "Movie.2025/sample.mkv", length = 60L * 1024L * 1024L),
+            TorrFileStat(id = 3, path = "Movie.2025/Movie.2025.sample.mkv", length = 40L * 1024L * 1024L),
+            TorrFileStat(id = 4, path = "Movie.2025/extras/making_of.mp4", length = 250L * 1024L * 1024L)
+        )
+        val result = TorrServeClient.filterAndSortVideoFiles(movieFiles)
+        assertEquals(1, result.size)
+        assertEquals(1, result.first().id)
+    }
+
+    @Test
+    fun torrentProgressKeysAndPlaybackKey_areDeterministicAndRoundTrip() {
+        assertEquals(
+            "torrent|abcdef012345|3",
+            WatchProgressEntity.buildTorrentId("ABCDEF012345", 3)
+        )
+        assertEquals(
+            "torrent|abcdef012345|3",
+            EpisodeWatchEntity.buildTorrentId(" abcdef012345 ", 3)
+        )
+
+        val magnet = "magnet:?xt=urn:btih:abcdef012345&dn=Show"
+        val encoded = OfflineDownloader.buildTorrentPlaybackKey(magnet, 7)
+        val (decodedLink, decodedFileId) = OfflineDownloader.parseTorrentPlaybackKey(encoded)
+        assertEquals(magnet, decodedLink)
+        assertEquals(7, decodedFileId)
+
+        val (plainLink, plainFileId) = OfflineDownloader.parseTorrentPlaybackKey(magnet)
+        assertEquals(magnet, plainLink)
+        assertNull(plainFileId)
     }
 }

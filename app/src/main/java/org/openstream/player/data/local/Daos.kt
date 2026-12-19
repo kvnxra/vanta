@@ -66,6 +66,15 @@ interface LibraryDao {
     @Query("SELECT * FROM watch_progress WHERE movieId = :movieId ORDER BY updatedAt DESC")
     fun observeProgressForMovie(movieId: String): Flow<List<WatchProgressEntity>>
 
+    @Query("SELECT * FROM watch_progress WHERE infoHash = :infoHash ORDER BY updatedAt DESC")
+    fun observeProgressForTorrent(infoHash: String): Flow<List<WatchProgressEntity>>
+
+    @Query("SELECT * FROM watch_progress WHERE movieId = :movieId AND infoHash != '' ORDER BY updatedAt DESC")
+    fun observeTorrentProgressForMovie(movieId: String): Flow<List<WatchProgressEntity>>
+
+    @Query("SELECT * FROM watch_progress WHERE infoHash = :infoHash AND fileId = :fileId LIMIT 1")
+    suspend fun getTorrentFileProgress(infoHash: String, fileId: Int): WatchProgressEntity?
+
     @Query("SELECT * FROM watch_progress WHERE id = :id LIMIT 1")
     suspend fun getProgress(id: String): WatchProgressEntity?
 
@@ -83,6 +92,12 @@ interface LibraryDao {
 
     @Query("SELECT * FROM episode_watches WHERE movieId = :movieId")
     fun observeEpisodeWatches(movieId: String): Flow<List<EpisodeWatchEntity>>
+
+    @Query("SELECT * FROM episode_watches WHERE infoHash = :infoHash")
+    fun observeTorrentFileWatches(infoHash: String): Flow<List<EpisodeWatchEntity>>
+
+    @Query("SELECT * FROM episode_watches WHERE movieId = :movieId AND infoHash != ''")
+    fun observeTorrentWatchesForMovie(movieId: String): Flow<List<EpisodeWatchEntity>>
 
     @Query("SELECT * FROM episode_watches")
     suspend fun getAllEpisodeWatchesOnce(): List<EpisodeWatchEntity>

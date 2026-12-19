@@ -33,6 +33,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -60,6 +61,8 @@ import org.openstream.player.ui.screens.detail.MovieDetailScreen
 import org.openstream.player.ui.screens.detail.MovieDetailViewModel
 import org.openstream.player.ui.screens.detail.PersonScreen
 import org.openstream.player.ui.screens.detail.PersonViewModel
+import org.openstream.player.ui.screens.detail.TorrentFilesScreen
+import org.openstream.player.ui.screens.detail.TorrentsScreen
 import org.openstream.player.ui.screens.inspector.SourceInspectorScreen
 import org.openstream.player.ui.screens.inspector.SourceInspectorViewModel
 import org.openstream.player.ui.screens.library.LibraryScreen
@@ -83,6 +86,18 @@ data object SettingsRoute
 
 @Serializable
 data class MovieDetailRoute(
+    val movieId: String,
+    val mediaType: String = "movie"
+)
+
+@Serializable
+data class TorrentsRoute(
+    val movieId: String,
+    val mediaType: String = "movie"
+)
+
+@Serializable
+data class TorrentFilesRoute(
     val movieId: String,
     val mediaType: String = "movie"
 )
@@ -328,6 +343,9 @@ fun AppNavigationHost(
                                     onOpenMovie = { movieId, mediaType ->
                                         navController.navigate(MovieDetailRoute(movieId, mediaType))
                                     },
+                                    onOpenTorrents = {
+                                        navController.navigate(TorrentsRoute(route.movieId, route.mediaType))
+                                    },
                                     onOpenSourceInspector = { movieId, mediaType, title ->
                                         navController.navigate(
                                             SourceInspectorRoute(
@@ -337,6 +355,57 @@ fun AppNavigationHost(
                                             )
                                         )
                                     }
+                                )
+                            }
+
+                            composable<TorrentsRoute> { entry ->
+                                val route: TorrentsRoute = entry.toRoute()
+                                val parentEntry = remember(entry, route.movieId, route.mediaType) {
+                                    runCatching {
+                                        navController.getBackStackEntry(
+                                            MovieDetailRoute(route.movieId, route.mediaType)
+                                        )
+                                    }.getOrElse { entry }
+                                }
+                                val vm: MovieDetailViewModel = viewModel(
+                                    viewModelStoreOwner = parentEntry,
+                                    key = "movie_${route.movieId}_${route.mediaType}",
+                                    factory = AppViewModelFactory(
+                                        container = container,
+                                        movieId = route.movieId,
+                                        mediaType = route.mediaType
+                                    )
+                                )
+                                TorrentsScreen(
+                                    viewModel = vm,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenTorrentFiles = {
+                                        navController.navigate(TorrentFilesRoute(route.movieId, route.mediaType))
+                                    }
+                                )
+                            }
+
+                            composable<TorrentFilesRoute> { entry ->
+                                val route: TorrentFilesRoute = entry.toRoute()
+                                val parentEntry = remember(entry, route.movieId, route.mediaType) {
+                                    runCatching {
+                                        navController.getBackStackEntry(
+                                            MovieDetailRoute(route.movieId, route.mediaType)
+                                        )
+                                    }.getOrElse { entry }
+                                }
+                                val vm: MovieDetailViewModel = viewModel(
+                                    viewModelStoreOwner = parentEntry,
+                                    key = "movie_${route.movieId}_${route.mediaType}",
+                                    factory = AppViewModelFactory(
+                                        container = container,
+                                        movieId = route.movieId,
+                                        mediaType = route.mediaType
+                                    )
+                                )
+                                TorrentFilesScreen(
+                                    viewModel = vm,
+                                    onBack = { navController.popBackStack() }
                                 )
                             }
 

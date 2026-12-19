@@ -1,10 +1,12 @@
 package org.openstream.player.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -26,9 +29,8 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -49,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -295,8 +298,12 @@ fun LazyListScope.torrentListItems(
     onSearchSubmit: ((String) -> Unit)? = null,
     isSearching: Boolean = false,
     launchedTorrentKeys: Set<String> = emptySet(),
+    watchedTorrentKeys: Set<String> = emptySet(),
     lastTorrentKey: String? = null,
+    launchingTorrentKey: String? = null,
+    launchingStatusText: String? = null,
     torrServerWarning: String? = null,
+    showDownloadIcon: Boolean = false,
     itemModifier: Modifier = Modifier
 ) {
     item(key = "torrent_controls", contentType = "torrent_controls") {
@@ -333,11 +340,19 @@ fun LazyListScope.torrentListItems(
             key = { it.stableKey },
             contentType = { "torrent_card" }
         ) { torrentItem ->
+            val statusText = if (launchingTorrentKey != null && launchingTorrentKey == torrentItem.entryKey) {
+                launchingStatusText
+            } else {
+                null
+            }
             Box(modifier = itemModifier.padding(bottom = 10.dp)) {
                 TorrentEntryCard(
                     torrentItem = torrentItem,
                     launchedTorrentKeys = launchedTorrentKeys,
+                    watchedTorrentKeys = watchedTorrentKeys,
                     lastTorrentKey = lastTorrentKey,
+                    launchStatusText = statusText,
+                    showDownloadIcon = showDownloadIcon,
                     onPlay = { onPlayTorrent(torrentItem.entry) },
                     onDownload = { onDownloadTorrent(torrentItem.entry) }
                 )
@@ -377,12 +392,12 @@ fun LazyTorrentList(
             onDownloadTorrent = onDownloadTorrent,
             launchedTorrentKeys = launchedTorrentKeys,
             lastTorrentKey = lastTorrentKey,
-            torrServerWarning = torrServerWarning
+            torrServerWarning = torrServerWarning,
+            showDownloadIcon = true
         )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TorrentControlsSection(
     availableSeasons: List<Int>,
@@ -405,7 +420,7 @@ private fun TorrentControlsSection(
     var showQualityMenu by remember { mutableStateOf(false) }
     var showVoiceMenu by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (searchQuery != null && onSearchQueryChange != null && onSearchSubmit != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -470,10 +485,13 @@ private fun TorrentControlsSection(
             }
         }
 
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        // Row 1: "Без экранок" chip + "Сорт." dropdown
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             CinematicFilterChip(
                 selected = hideScreenOnly,
@@ -485,12 +503,12 @@ private fun TorrentControlsSection(
                 OutlinedButton(
                     onClick = { showSortMenu = true },
                     shape = shapeTokens.chip,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 40.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 36.dp)
                 ) {
                     Text(
                         text = "Сорт.: ${filterState.sortMode.label}",
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         maxLines = 1
                     )
                     Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -510,19 +528,28 @@ private fun TorrentControlsSection(
                     }
                 }
             }
+        }
 
+        // Row 2: "Сезон", "Кач.", "Озвуч."
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             if (availableSeasons.isNotEmpty()) {
                 Box {
                     OutlinedButton(
                         onClick = { showSeasonMenu = true },
                         shape = shapeTokens.chip,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = 40.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 36.dp)
                     ) {
-                        val label = filterState.selectedSeason?.let { "Сезон $it" } ?: "Все сезоны"
+                        val label = filterState.selectedSeason?.let { "Сезон: $it" } ?: "Сезон: Все"
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             maxLines = 1
                         )
                         Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -555,8 +582,8 @@ private fun TorrentControlsSection(
                 OutlinedButton(
                     onClick = { showQualityMenu = true },
                     shape = shapeTokens.chip,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 40.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 36.dp)
                 ) {
                     val qSummary = if (filterState.selectedQualities.isEmpty()) {
                         "Все"
@@ -564,8 +591,8 @@ private fun TorrentControlsSection(
                         filterState.selectedQualities.joinToString(",")
                     }
                     Text(
-                        text = "Качество: $qSummary",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = "Кач.: $qSummary",
+                        style = MaterialTheme.typography.labelMedium,
                         maxLines = 1
                     )
                     Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -608,12 +635,12 @@ private fun TorrentControlsSection(
                     OutlinedButton(
                         onClick = { showVoiceMenu = true },
                         shape = shapeTokens.chip,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = 40.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 36.dp)
                     ) {
                         Text(
-                            text = "Озвучка: ${filterState.selectedVoice ?: "Все"}",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = "Озвуч.: ${filterState.selectedVoice ?: "Все"}",
+                            style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -646,11 +673,15 @@ private fun TorrentControlsSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TorrentEntryCard(
     torrentItem: TorrentUiItem,
     launchedTorrentKeys: Set<String>,
+    watchedTorrentKeys: Set<String>,
     lastTorrentKey: String?,
+    launchStatusText: String?,
+    showDownloadIcon: Boolean,
     onPlay: () -> Unit,
     onDownload: () -> Unit
 ) {
@@ -658,122 +689,168 @@ private fun TorrentEntryCard(
     val shapeTokens = LocalOpenStreamShapeTokens.current
     val torrent = torrentItem.entry
     val entryKey = torrentItem.entryKey
+    val isLaunching = !launchStatusText.isNullOrBlank()
     val isLastLaunched = lastTorrentKey != null && lastTorrentKey == entryKey
-    val wasLaunched = launchedTorrentKeys.contains(entryKey)
+    val wasLaunched = launchedTorrentKeys.contains(entryKey) || watchedTorrentKeys.contains(entryKey)
+    val trackerAndDate = remember(torrent.tracker, torrent.publishedAt) {
+        buildList {
+            torrent.tracker?.takeIf { it.isNotBlank() }?.let { add(it) }
+            torrent.publishedAt?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }.joinToString(" · ")
+    }
 
     Surface(
-        onClick = onPlay,
         shape = shapeTokens.card,
-        color = MaterialTheme.colorScheme.surfaceContainer
+        color = if (isLaunching || isLastLaunched) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
+        border = if (isLaunching) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+        } else {
+            null
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shapeTokens.card)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = onDownload
+            )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = torrent.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            // Top row: title (left, up to 2 lines) | quality, seeds, size (right, 1 line)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = torrent.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    torrentItem.qualityBadge?.takeIf { it.isNotBlank() }?.let { q ->
+                        Surface(
+                            shape = shapeTokens.badge,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = q,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Сиды: ${torrent.seeders}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (torrent.seeders > 5) semanticColors.success else semanticColors.warning,
+                        maxLines = 1
+                    )
+                    if (torrentItem.sizeLabel.isNotBlank()) {
+                        Text(
+                            text = torrentItem.sizeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Bottom row: tracker · date (left) | status / resume / eye (right)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (torrentItem.metaLine.isNotBlank()) {
-                        Text(
-                            text = torrentItem.metaLine,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Сиды: ${torrent.seeders}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (torrent.seeders > 5) semanticColors.success else semanticColors.warning
-                        )
-                        if (wasLaunched && !isLastLaunched) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Visibility,
-                                    contentDescription = null,
-                                    tint = semanticColors.success,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "Просмотрено",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = semanticColors.success
-                                )
-                            }
-                        }
-                    }
-                }
+                Text(
+                    text = trackerAndDate,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(onClick = onDownload) {
+                    if (isLaunching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = launchStatusText.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    } else if (isLastLaunched) {
+                        Surface(
+                            shape = shapeTokens.badge,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "Продолжить",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    } else if (wasLaunched) {
                         Icon(
-                            imageVector = Icons.Outlined.Download,
-                            contentDescription = "Скачать торрент",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            imageVector = Icons.Outlined.Visibility,
+                            contentDescription = "Просмотрено",
+                            tint = semanticColors.success,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
 
-                    if (isLastLaunched) {
-                        Button(
-                            onClick = onPlay,
-                            shape = shapeTokens.control,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            modifier = Modifier.heightIn(min = 44.dp)
+                    if (showDownloadIcon) {
+                        IconButton(
+                            onClick = onDownload,
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.PlayArrow,
-                                contentDescription = null,
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = "Скачать торрент",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Продолжить", style = MaterialTheme.typography.labelLarge)
-                        }
-                    } else {
-                        FilledTonalButton(
-                            onClick = onPlay,
-                            shape = shapeTokens.control,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            modifier = Modifier.heightIn(min = 44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Смотреть", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }

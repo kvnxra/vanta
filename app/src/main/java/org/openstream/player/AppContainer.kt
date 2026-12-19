@@ -1,6 +1,7 @@
 package org.openstream.player
 
 import android.content.Context
+import androidx.room.Room
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,7 +45,13 @@ class AppContainer(context: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val settingsDataStore = SettingsDataStore(appContext)
-    val database = AppDatabase.build(appContext)
+    val database = Room.databaseBuilder(
+        appContext,
+        AppDatabase::class.java,
+        "openstream_player.db"
+    )
+        .addMigrations(AppDatabase.MIGRATION_1_2)
+        .build()
     val libraryDao = database.libraryDao()
     val backupManager = LibraryBackupManager(libraryDao)
 

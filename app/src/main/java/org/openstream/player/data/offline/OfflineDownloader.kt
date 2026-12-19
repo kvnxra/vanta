@@ -163,11 +163,13 @@ class OfflineDownloader(
     ) {
         torrServeManager.ensureReady().getOrThrow()
         val client = torrServeManager.client
-        val hash = client.addTorrent(entity.playbackKey, entity.title, entity.posterUrl.orEmpty()).getOrThrow()
-        val stat = client.getStreamStat(entity.playbackKey).getOrThrow()
-        val targetFile = stat.files.maxByOrNull { it.length }
+        val (torrentLink, requestedFileId) = parseTorrentPlaybackKey(entity.playbackKey)
+        val hash = client.addTorrent(torrentLink, entity.title, entity.posterUrl.orEmpty()).getOrThrow()
+        val stat = client.getStreamStat(torrentLink).getOrThrow()
+        val targetFile = (if (requestedFileId != null) stat.files.firstOrNull { it.id == requestedFileId } else null)
+            ?: stat.files.maxByOrNull { it.length }
             ?: error("Видеофайлы в торренте не найдены")
-        val streamUrl = client.buildStreamPlayUrl(entity.playbackKey, targetFile.id)
+        val streamUrl = client.buildStreamPlayUrl(hash.ifBlank { torrentLink }, targetFile.id)
         val ext = targetFile.fileName.substringAfterLast('.', "mp4").lowercase()
         val outFile = File(taskDir, "video.$ext")
 
@@ -521,5 +523,17 @@ class OfflineDownloader(
     companion object {
         private const val RESERVE_INTERNAL_BYTES = 300L * 1024L * 1024L
         private const val RESERVE_REMOVABLE_BYTES = 100L * 1024L * 1024L
+        const val TORRENT_FILE_DELIMITER = "|fileId="
+
+        fun buildTorrentPlaybackKey(link: String, fileId: Int): String =
+            "$link$TORRENT_FILE_DELIMITER$fileId"
+
+        fun parseTorrentPlaybackKey(raw: String): Pair<String, Int?> {
+            val idx = raw.lastIndexOf(TORRENT_FILE_DELIMITER)
+            if (idx <= 0) return raw to null
+            val link = raw.substring(0, idx)
+            val fileId = raw.substring(idx + TORRENT_FILE_DELIMITER.length).toIntOrNull()
+            return if (fileId != null && fileId > 0) link to fileId else raw to null
+        }
     }
 }

@@ -1,8 +1,11 @@
 package org.openstream.player.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,11 +14,15 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,8 +31,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -34,37 +44,47 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.BrightnessMedium
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DataUsage
+import androidx.compose.material.icons.outlined.FastForward
+import androidx.compose.material.icons.outlined.FastRewind
 import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Replay10
-import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -78,6 +98,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -94,11 +115,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import org.openstream.player.core.designsystem.CinematicMotion
 import org.openstream.player.core.designsystem.LocalOpenStreamColors
@@ -107,6 +127,7 @@ import org.openstream.player.core.designsystem.LocalReducedMotion
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Immutable
@@ -163,11 +184,15 @@ data class PlayerUiState(
     val year: Int? = null,
     val subtitleLine: String = "",
     val isPlaying: Boolean = false,
+    val playWhenReady: Boolean = true,
     val isBuffering: Boolean = true,
     val isHudVisible: Boolean = true,
     val isLocked: Boolean = false,
     val isInPip: Boolean = false,
     val isLandscape: Boolean = true,
+    val isTorrent: Boolean = false,
+    val currentFileName: String = "",
+    val voiceLabel: String = "",
     val playbackSpeed: Float = 1.0f,
     val zoomScale: Float = 1.0f,
     val resizeModeLabel: String = "По умолчанию",
@@ -193,15 +218,21 @@ data class PlayerUiState(
     val codecBadge: String = "",
     val dvFallbackActive: Boolean = false,
     val torrBufferText: String? = null,
+    val torrStageText: String = "",
+    val torrBufferPercent: Int = 0,
+    val torrActivePeers: Int = 0,
+    val torrTotalPeers: Int = 0,
+    val torrSpeedText: String = "",
+    val torrBitrateText: String = "",
     val adSkipNotice: String? = null,
     val errorMessage: String? = null,
-    val streamContainerFormat: String = "HLS",
-    val videoCodec: String = "—",
-    val videoResolution: String = "—",
-    val videoDynamicRange: String = "SDR",
+    val streamContainerFormat: String = "",
+    val videoCodec: String = "",
+    val videoResolution: String = "",
+    val videoDynamicRange: String = "",
     val videoDecoderName: String = "Аппаратный",
-    val audioChannelsLabel: String = "—",
-    val audioCodec: String = "—",
+    val audioChannelsLabel: String = "",
+    val audioCodec: String = "",
     val activeAudioLabel: String = ""
 )
 
@@ -212,15 +243,21 @@ private enum class GestureMode {
     SEEK
 }
 
-private enum class PlayerOverlayModal {
+private enum class PlayerSidePage {
     NONE,
-    SETTINGS,
-    SUBTITLE_APPEARANCE,
-    STREAM_INFO,
-    EPISODES,
+    SETTINGS_ROOT,
+    SPEED,
+    SCALE,
     QUALITY,
+    VOLUME_BOOST,
+    DECODER,
+    SUBTITLE_APPEARANCE,
+    AUTO_HIDE,
+    GESTURES_AND_NORM,
+    STREAM_INFO,
     AUDIO,
-    SUBTITLES
+    SUBTITLES,
+    EPISODES
 }
 
 private val SPEED_STEPS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
@@ -230,7 +267,6 @@ private val SUBTITLE_COLORS = listOf("Белый", "Жёлтый", "Голубо
 private val SUBTITLE_BG_MODES = listOf("Без фона", "Полупрозрачный", "Чёрный")
 private val AUTO_HIDE_OPTIONS = listOf(3, 5, 10)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerHudOverlay(
     state: PlayerUiState,
@@ -239,7 +275,6 @@ fun PlayerHudOverlay(
     onUserInteraction: () -> Unit,
     onToggleHud: () -> Unit,
     onToggleLock: () -> Unit,
-    onToggleOrientation: () -> Unit,
     onPlayPause: () -> Unit,
     onSeekBy: (Long) -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -271,38 +306,111 @@ fun PlayerHudOverlay(
     val shapeTokens = LocalOpenStreamShapeTokens.current
     val reducedMotion = LocalReducedMotion.current
 
-    var activeModal by remember { mutableStateOf(PlayerOverlayModal.NONE) }
+    var activeSidePage by remember { mutableStateOf(PlayerSidePage.NONE) }
+    var submenuOpenedFromRoot by remember { mutableStateOf(false) }
     var containerSize by remember { mutableStateOf(IntSize(1920, 1080)) }
     var gestureMode by remember { mutableStateOf(GestureMode.NONE) }
     var gestureSeekPreviewMs by remember { mutableStateOf<Long?>(null) }
     var seekDragAccumPx by remember { mutableFloatStateOf(0f) }
+
+    var seekFeedbackDeltaSec by remember { mutableIntStateOf(0) }
+    var seekFeedbackToken by remember { mutableIntStateOf(0) }
+
     val latestPositionProvider by rememberUpdatedState(positionMsProvider)
     val latestDurationProvider by rememberUpdatedState(durationMsProvider)
 
-    LaunchedEffect(activeModal) {
-        onModalVisibilityChange(activeModal != PlayerOverlayModal.NONE)
+    val isLivePreviewSubmenu = activeSidePage == PlayerSidePage.SCALE ||
+        activeSidePage == PlayerSidePage.SUBTITLE_APPEARANCE
+
+    val showPauseDim = !state.playWhenReady &&
+        !state.isBuffering &&
+        state.errorMessage == null &&
+        !isLivePreviewSubmenu
+
+    val pauseDimAlpha by animateFloatAsState(
+        targetValue = if (showPauseDim) 0.45f else 0f,
+        animationSpec = CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion),
+        label = "pause_dim"
+    )
+
+    val sideSheetScrimAlpha by animateFloatAsState(
+        targetValue = if (activeSidePage != PlayerSidePage.NONE && !isLivePreviewSubmenu) 0.35f else 0f,
+        animationSpec = CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion),
+        label = "side_sheet_scrim"
+    )
+
+    LaunchedEffect(activeSidePage) {
+        onModalVisibilityChange(activeSidePage != PlayerSidePage.NONE)
+    }
+
+    LaunchedEffect(seekFeedbackToken) {
+        if (seekFeedbackToken > 0) {
+            delay(700L)
+            seekFeedbackDeltaSec = 0
+        }
+    }
+
+    fun openSidePage(page: PlayerSidePage, fromRoot: Boolean) {
+        onUserInteraction()
+        submenuOpenedFromRoot = fromRoot
+        activeSidePage = page
+    }
+
+    fun closeSideSheet() {
+        onUserInteraction()
+        submenuOpenedFromRoot = false
+        activeSidePage = PlayerSidePage.NONE
+    }
+
+    fun navigateSideBack() {
+        onUserInteraction()
+        if (submenuOpenedFromRoot && activeSidePage != PlayerSidePage.SETTINGS_ROOT) {
+            submenuOpenedFromRoot = false
+            activeSidePage = PlayerSidePage.SETTINGS_ROOT
+        } else {
+            closeSideSheet()
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
-            .pointerInput(state.isLocked, state.gesturesEnabled) {
+            .pointerInput(state.isLocked, state.gesturesEnabled, activeSidePage) {
                 detectTapGestures(
-                    onTap = { onToggleHud() },
+                    onTap = {
+                        if (activeSidePage != PlayerSidePage.NONE) {
+                            closeSideSheet()
+                        } else {
+                            onToggleHud()
+                        }
+                    },
                     onDoubleTap = { offset ->
                         if (state.isLocked || !state.gesturesEnabled) return@detectTapGestures
+                        if (activeSidePage != PlayerSidePage.NONE) return@detectTapGestures
+                        val width = containerSize.width.coerceAtLeast(1).toFloat()
+                        val ratio = offset.x / width
                         onUserInteraction()
-                        if (offset.x < containerSize.width / 2f) {
-                            onSeekBy(-10_000L)
-                        } else {
-                            onSeekBy(10_000L)
+                        when {
+                            ratio < 0.30f -> {
+                                onSeekBy(-10_000L)
+                                seekFeedbackDeltaSec = if (seekFeedbackDeltaSec < 0) seekFeedbackDeltaSec - 10 else -10
+                                seekFeedbackToken++
+                            }
+                            ratio > 0.70f -> {
+                                onSeekBy(10_000L)
+                                seekFeedbackDeltaSec = if (seekFeedbackDeltaSec > 0) seekFeedbackDeltaSec + 10 else 10
+                                seekFeedbackToken++
+                            }
+                            else -> {
+                                onPlayPause()
+                            }
                         }
                     }
                 )
             }
-            .pointerInput(state.isLocked, state.gesturesEnabled) {
-                if (state.isLocked || !state.gesturesEnabled) return@pointerInput
+            .pointerInput(state.isLocked, state.gesturesEnabled, activeSidePage) {
+                if (state.isLocked || !state.gesturesEnabled || activeSidePage != PlayerSidePage.NONE) return@pointerInput
                 detectDragGestures(
                     onDragStart = {
                         gestureMode = GestureMode.NONE
@@ -325,10 +433,8 @@ fun PlayerHudOverlay(
                         change.consume()
                         if (gestureMode == GestureMode.NONE) {
                             gestureMode = when {
-                                kotlin.math.abs(dragAmount.x) > kotlin.math.abs(dragAmount.y) * 1.2f ->
-                                    GestureMode.SEEK
-                                change.position.x < containerSize.width * 0.48f ->
-                                    GestureMode.BRIGHTNESS
+                                abs(dragAmount.x) > abs(dragAmount.y) * 1.2f -> GestureMode.SEEK
+                                change.position.x < containerSize.width * 0.48f -> GestureMode.BRIGHTNESS
                                 else -> GestureMode.VOLUME
                             }
                         }
@@ -354,16 +460,94 @@ fun PlayerHudOverlay(
                 )
             }
     ) {
-        // Buffering spinner only
-        if (state.isBuffering && state.errorMessage == null) {
-            CircularProgressIndicator(
-                modifier = Modifier.align(Alignment.Center),
-                color = MaterialTheme.colorScheme.primary
+        // Pause dim overlay (disabled during Scale / Subtitle Appearance live preview)
+        if (pauseDimAlpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = pauseDimAlpha))
             )
         }
 
-        // Persistent clock overlay when alwaysShowClock == true and HUD hidden/locked
-        if (state.alwaysShowClock && (!state.isHudVisible || state.isLocked)) {
+        // Double-tap seek indicator (separate from HUD visibility)
+        AnimatedVisibility(
+            visible = seekFeedbackDeltaSec < 0,
+            enter = fadeIn(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion)),
+            exit = fadeOut(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion)),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 48.dp)
+        ) {
+            SeekFeedbackPill(
+                icon = Icons.Outlined.FastRewind,
+                label = "${seekFeedbackDeltaSec} сек"
+            )
+        }
+
+        AnimatedVisibility(
+            visible = seekFeedbackDeltaSec > 0,
+            enter = fadeIn(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion)),
+            exit = fadeOut(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion)),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 48.dp)
+        ) {
+            SeekFeedbackPill(
+                icon = Icons.Outlined.FastForward,
+                label = "+${seekFeedbackDeltaSec} сек"
+            )
+        }
+
+        // Buffering overlay: keeps active Play/Pause button + compact torrent status row with icons
+        if (state.isBuffering && state.errorMessage == null && activeSidePage == PlayerSidePage.NONE) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(76.dp),
+                        strokeWidth = 3.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = semanticColors.playerOverlaySurface,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(),
+                                role = Role.Button,
+                                onClick = {
+                                    onUserInteraction()
+                                    onPlayPause()
+                                }
+                            )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (state.playWhenReady) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                contentDescription = if (state.playWhenReady) "Пауза" else "Воспроизвести",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (state.isTorrent) {
+                    TorrentStatusCompactRow(state = state)
+                }
+            }
+        }
+
+        // Persistent clock when alwaysShowClock == true and HUD hidden/locked
+        if (state.alwaysShowClock && (!state.isHudVisible || state.isLocked) && activeSidePage == PlayerSidePage.NONE) {
             PlayerClockBadge(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -485,9 +669,9 @@ fun PlayerHudOverlay(
             }
         }
 
-        // Minimal Main HUD
+        // Clean Main HUD
         AnimatedVisibility(
-            visible = state.isHudVisible,
+            visible = state.isHudVisible && activeSidePage == PlayerSidePage.NONE,
             enter = fadeIn(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion)),
             exit = fadeOut(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion))
         ) {
@@ -525,7 +709,7 @@ fun PlayerHudOverlay(
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Top Bar: Back, Title/Episode info or Spacer, Lock, Orientation, Clock
+                    // Top Bar: exactly 3 items — Back, Lock, Clock
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -545,18 +729,10 @@ fun PlayerHudOverlay(
                                 onToggleLock()
                             }
                         )
-                        PlayerHudIconButton(
-                            icon = Icons.Outlined.ScreenRotation,
-                            contentDescription = "Повернуть экран",
-                            onClick = {
-                                onUserInteraction()
-                                onToggleOrientation()
-                            }
-                        )
                         PlayerClockBadge(verticalPadding = 6.dp)
                     }
 
-                    // Center controls: -10s, Play/Pause, +10s
+                    // Center controls (hidden during buffering because buffering overlay shows active Play/Pause)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -566,8 +742,24 @@ fun PlayerHudOverlay(
                         if (!state.isBuffering && state.errorMessage == null) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(28.dp)
+                                horizontalArrangement = Arrangement.spacedBy(20.dp)
                             ) {
+                                if (state.episodes.size > 1) {
+                                    PlayerHudIconButton(
+                                        icon = Icons.Outlined.SkipPrevious,
+                                        contentDescription = "Предыдущая серия",
+                                        enabled = state.currentEpisodeIndex > 0,
+                                        buttonSize = 44.dp,
+                                        iconSize = 24.dp,
+                                        onClick = {
+                                            onUserInteraction()
+                                            if (state.currentEpisodeIndex > 0) {
+                                                onSelectEpisode(state.currentEpisodeIndex - 1)
+                                            }
+                                        }
+                                    )
+                                }
+
                                 PlayerHudIconButton(
                                     icon = Icons.Outlined.Replay10,
                                     contentDescription = "Назад на 10 секунд",
@@ -596,7 +788,11 @@ fun PlayerHudOverlay(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = if (state.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                        imageVector = if (state.playWhenReady && state.isPlaying) {
+                                            Icons.Outlined.Pause
+                                        } else {
+                                            Icons.Outlined.PlayArrow
+                                        },
                                         contentDescription = if (state.isPlaying) "Пауза" else "Воспроизвести",
                                         tint = MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.size(34.dp)
@@ -613,11 +809,27 @@ fun PlayerHudOverlay(
                                         onSeekBy(10_000L)
                                     }
                                 )
+
+                                if (state.episodes.size > 1) {
+                                    PlayerHudIconButton(
+                                        icon = Icons.Outlined.SkipNext,
+                                        contentDescription = "Следующая серия",
+                                        enabled = state.currentEpisodeIndex < state.episodes.lastIndex,
+                                        buttonSize = 44.dp,
+                                        iconSize = 24.dp,
+                                        onClick = {
+                                            onUserInteraction()
+                                            if (state.currentEpisodeIndex < state.episodes.lastIndex) {
+                                                onSelectEpisode(state.currentEpisodeIndex + 1)
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Bottom section: Title & meta + timeline + controls
+                    // Bottom section: 2 clean title/meta lines + timeline + 4 buttons
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier
@@ -625,20 +837,9 @@ fun PlayerHudOverlay(
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            val titleWithYear = buildString {
-                                append(state.title)
-                                state.year?.takeIf { it > 0 }?.let { y ->
-                                    if (!state.title.contains("($y)")) {
-                                        append(" ($y)")
-                                    }
-                                }
-                                if (state.subtitleLine.isNotBlank()) {
-                                    append(" · ")
-                                    append(state.subtitleLine)
-                                }
-                            }
+                            val titleLine = buildTitleLine(state)
                             Text(
-                                text = titleWithYear,
+                                text = titleLine,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -656,21 +857,10 @@ fun PlayerHudOverlay(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-
-                            state.torrBufferText?.takeIf { it.isNotBlank() }?.let { torrLine ->
-                                Text(
-                                    text = torrLine,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
 
                         Spacer(modifier = Modifier.height(4.dp))
 
-                        // Isolated timeline composable: position/duration reads recompose only this bar.
                         PlayerTimelineBar(
                             positionMsProvider = positionMsProvider,
                             durationMsProvider = durationMsProvider,
@@ -678,277 +868,231 @@ fun PlayerHudOverlay(
                             onSeekTo = onSeekTo
                         )
 
-                        // Compact bottom control bar
+                        // Bottom bar: exactly 4 buttons — Audio, Subtitles, Scale, Settings
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (state.episodes.size > 1) {
-                                    PlayerHudIconButton(
-                                        icon = Icons.Outlined.SkipPrevious,
-                                        contentDescription = "Предыдущая серия",
-                                        enabled = state.currentEpisodeIndex > 0,
-                                        onClick = {
-                                            onUserInteraction()
-                                            if (state.currentEpisodeIndex > 0) {
-                                                onSelectEpisode(state.currentEpisodeIndex - 1)
-                                            }
-                                        }
-                                    )
-                                    PlayerHudIconButton(
-                                        icon = Icons.Outlined.SkipNext,
-                                        contentDescription = "Следующая серия",
-                                        enabled = state.currentEpisodeIndex < state.episodes.lastIndex,
-                                        onClick = {
-                                            onUserInteraction()
-                                            if (state.currentEpisodeIndex < state.episodes.lastIndex) {
-                                                onSelectEpisode(state.currentEpisodeIndex + 1)
-                                            }
-                                        }
-                                    )
-                                    PlayerHudIconButton(
-                                        icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
-                                        contentDescription = "Список серий",
-                                        onClick = {
-                                            onUserInteraction()
-                                            activeModal = PlayerOverlayModal.EPISODES
-                                        }
-                                    )
-                                }
-                                PlayerHudIconButton(
-                                    icon = Icons.Outlined.Info,
-                                    contentDescription = "Информация о потоке",
-                                    onClick = {
-                                        onUserInteraction()
-                                        activeModal = PlayerOverlayModal.STREAM_INFO
-                                    }
-                                )
-                                PlayerHudIconButton(
-                                    icon = Icons.Outlined.Settings,
-                                    contentDescription = "Настройки плеера",
-                                    onClick = {
-                                        onUserInteraction()
-                                        activeModal = PlayerOverlayModal.SETTINGS
-                                    }
-                                )
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PlayerHudIconButton(
-                                    icon = Icons.Outlined.Audiotrack,
-                                    contentDescription = "Аудиодорожки",
-                                    onClick = {
-                                        onUserInteraction()
-                                        activeModal = PlayerOverlayModal.AUDIO
-                                    }
-                                )
-                                PlayerHudIconButton(
-                                    icon = Icons.Outlined.Subtitles,
-                                    contentDescription = "Субтитры",
-                                    onClick = {
-                                        onUserInteraction()
-                                        activeModal = PlayerOverlayModal.SUBTITLES
-                                    }
-                                )
-                                PlayerHudIconButton(
-                                    icon = Icons.Outlined.HighQuality,
-                                    contentDescription = "Качество",
-                                    onClick = {
-                                        onUserInteraction()
-                                        activeModal = PlayerOverlayModal.QUALITY
-                                    }
-                                )
-                            }
+                            BottomHudActionButton(
+                                icon = Icons.Outlined.Audiotrack,
+                                label = "Аудио",
+                                onClick = { openSidePage(PlayerSidePage.AUDIO, fromRoot = false) }
+                            )
+                            BottomHudActionButton(
+                                icon = Icons.Outlined.Subtitles,
+                                label = "Субтитры",
+                                onClick = { openSidePage(PlayerSidePage.SUBTITLES, fromRoot = false) }
+                            )
+                            BottomHudActionButton(
+                                icon = Icons.Outlined.AspectRatio,
+                                label = "Масштаб",
+                                onClick = { openSidePage(PlayerSidePage.SCALE, fromRoot = false) }
+                            )
+                            BottomHudActionButton(
+                                icon = Icons.Outlined.Settings,
+                                label = "Настройки",
+                                onClick = { openSidePage(PlayerSidePage.SETTINGS_ROOT, fromRoot = false) }
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Scrollable Modal Dialog: "Настройки плеера"
-        if (activeModal == PlayerOverlayModal.SETTINGS) {
-            PlayerSettingsDialog(
-                state = state,
-                onDismiss = { activeModal = PlayerOverlayModal.NONE },
-                onSpeedChange = onSpeedChange,
-                onResizeModeChange = onResizeModeChange,
-                onZoomChange = onZoomChange,
-                onDecoderPreferenceChange = onDecoderPreferenceChange,
-                onBoostChange = onBoostChange,
-                onOpenSubtitleAppearance = { activeModal = PlayerOverlayModal.SUBTITLE_APPEARANCE },
-                onDolbyDecoderChange = onDolbyDecoderChange,
-                onVolumeNormalizationChange = onVolumeNormalizationChange,
-                onGesturesEnabledChange = onGesturesEnabledChange,
-                onHudAutoHideSecondsChange = onHudAutoHideSecondsChange,
-                onAlwaysShowClockChange = onAlwaysShowClockChange,
-                onOpenQuality = { activeModal = PlayerOverlayModal.QUALITY },
-                onOpenAudio = { activeModal = PlayerOverlayModal.AUDIO },
-                onOpenSubtitles = { activeModal = PlayerOverlayModal.SUBTITLES },
-                onEnterPip = {
-                    activeModal = PlayerOverlayModal.NONE
-                    onEnterPip()
-                },
-                onOpenExternal = {
-                    activeModal = PlayerOverlayModal.NONE
-                    onOpenExternal()
-                }
+        // Clickable scrim behind Side Sheet (transparent during Scale / Subtitle Appearance)
+        if (activeSidePage != PlayerSidePage.NONE) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = sideSheetScrimAlpha))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = ::closeSideSheet
+                    )
             )
         }
 
-        // Dialog: "Вид субтитров"
-        if (activeModal == PlayerOverlayModal.SUBTITLE_APPEARANCE) {
-            SubtitleAppearanceDialog(
-                scalePercent = state.subtitleScalePercent,
-                colorLabel = state.subtitleColor,
-                bgMode = state.subtitleBgMode,
-                onChange = onSubtitleAppearanceChange,
-                onDismiss = { activeModal = PlayerOverlayModal.SETTINGS }
-            )
-        }
-
-        // Dialog: "Информация о потоке"
-        if (activeModal == PlayerOverlayModal.STREAM_INFO) {
-            StreamInfoDialog(
-                state = state,
-                onDismiss = { activeModal = PlayerOverlayModal.NONE }
-            )
-        }
-
-        // Bottom Sheets for Quality, Audio, Subtitles, Episodes
-        if (activeModal in setOf(
-                PlayerOverlayModal.QUALITY,
-                PlayerOverlayModal.AUDIO,
-                PlayerOverlayModal.SUBTITLES,
-                PlayerOverlayModal.EPISODES
-            )
+        // Right-edge Side Sheet (320-360 dp, windowInsets-aware, static header, scrollable body)
+        AnimatedVisibility(
+            visible = activeSidePage != PlayerSidePage.NONE,
+            enter = slideInHorizontally(
+                animationSpec = CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion),
+                initialOffsetX = { it }
+            ) + fadeIn(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion)),
+            exit = slideOutHorizontally(
+                animationSpec = CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion),
+                targetOffsetX = { it }
+            ) + fadeOut(CinematicMotion.spec(CinematicMotion.FAST_MS, reducedMotion)),
+            modifier = Modifier.align(Alignment.CenterEnd)
         ) {
-            ModalBottomSheet(
-                onDismissRequest = { activeModal = PlayerOverlayModal.NONE },
-                shape = shapeTokens.sheetTop,
-                containerColor = MaterialTheme.colorScheme.surface
-            ) {
-                when (activeModal) {
-                    PlayerOverlayModal.QUALITY -> {
-                        SheetHeader("Качество видео")
-                        if (state.qualities.isEmpty()) {
-                            Text(
-                                text = "Автоматический поток (HLS/DASH)",
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
-                                itemsIndexed(
-                                    items = state.qualities,
-                                    key = { idx, q -> "${q.id}_$idx" },
-                                    contentType = { _, _ -> "quality_row" }
-                                ) { _, q ->
-                                    SheetSelectRow(
-                                        title = q.label,
-                                        selected = q.isSelected,
-                                        onClick = {
-                                            onSelectQuality(q)
-                                            activeModal = PlayerOverlayModal.NONE
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
+            BoxWithConstraints(modifier = Modifier.fillMaxHeight()) {
+                val sheetWidth = (maxWidth - 24.dp).coerceIn(280.dp, 360.dp)
+                val preferredWidth = if (maxWidth >= 384.dp) 340.dp else sheetWidth
+                val showBackInHeader = submenuOpenedFromRoot && activeSidePage != PlayerSidePage.SETTINGS_ROOT
 
-                    PlayerOverlayModal.AUDIO -> {
-                        SheetHeader("Аудиодорожки")
-                        if (state.audioTracks.isEmpty()) {
-                            Text(
-                                text = "Встроенная дорожка по умолчанию",
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
-                                itemsIndexed(
-                                    items = state.audioTracks,
-                                    key = { idx, t -> "${t.id}_$idx" },
-                                    contentType = { _, _ -> "audio_row" }
-                                ) { _, track ->
-                                    val sub = buildList {
-                                        if (track.language.isNotBlank()) add(track.language.uppercase())
-                                        val ch = formatChannelLayout(track.channelCount)
-                                        if (ch.isNotBlank()) add(ch)
-                                    }.joinToString(" · ")
-                                    SheetSelectRow(
-                                        title = if (sub.isNotBlank()) "${track.label} ($sub)" else track.label,
-                                        selected = track.isSelected,
-                                        onClick = {
-                                            onSelectAudio(track)
-                                            activeModal = PlayerOverlayModal.NONE
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    PlayerOverlayModal.SUBTITLES -> {
-                        SheetHeader("Субтитры")
-                        LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
-                            item(key = "subs_off", contentType = "subtitle_row") {
-                                SheetSelectRow(
-                                    title = "Выключены",
-                                    selected = state.subtitleTracks.none { it.isSelected },
-                                    onClick = {
-                                        onSelectSubtitle(null)
-                                        activeModal = PlayerOverlayModal.NONE
-                                    }
+                Surface(
+                    modifier = Modifier
+                        .width(preferredWidth.coerceAtMost(sheetWidth))
+                        .fillMaxHeight()
+                        .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.systemBars))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        ),
+                    color = MaterialTheme.colorScheme.surface.copy(
+                        alpha = if (isLivePreviewSubmenu) 0.90f else 0.96f
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Static header
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(onClick = ::navigateSideBack) {
+                                Icon(
+                                    imageVector = if (showBackInHeader) {
+                                        Icons.AutoMirrored.Outlined.ArrowBack
+                                    } else {
+                                        Icons.Outlined.Close
+                                    },
+                                    contentDescription = if (showBackInHeader) "Назад" else "Закрыть",
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            itemsIndexed(
-                                items = state.subtitleTracks,
-                                key = { idx, sub -> "${sub.id}_$idx" },
-                                contentType = { _, _ -> "subtitle_row" }
-                            ) { _, sub ->
-                                SheetSelectRow(
-                                    title = sub.label,
-                                    selected = sub.isSelected,
-                                    onClick = {
+                            Text(
+                                text = sidePageTitle(activeSidePage),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        // Scrollable content area only
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            when (activeSidePage) {
+                                PlayerSidePage.SETTINGS_ROOT -> SettingsRootContent(
+                                    state = state,
+                                    onOpenPage = { page -> openSidePage(page, fromRoot = true) },
+                                    onEnterPip = {
+                                        closeSideSheet()
+                                        onEnterPip()
+                                    },
+                                    onOpenExternal = {
+                                        closeSideSheet()
+                                        onOpenExternal()
+                                    }
+                                )
+
+                                PlayerSidePage.SPEED -> SpeedSubmenuContent(
+                                    currentSpeed = state.playbackSpeed,
+                                    onSelect = { spd ->
+                                        onSpeedChange(spd)
+                                        navigateSideBack()
+                                    }
+                                )
+
+                                PlayerSidePage.SCALE -> ScaleSubmenuContent(
+                                    resizeModeLabel = state.resizeModeLabel,
+                                    zoomScale = state.zoomScale,
+                                    onResizeModeChange = onResizeModeChange,
+                                    onZoomChange = onZoomChange
+                                )
+
+                                PlayerSidePage.QUALITY -> QualitySubmenuContent(
+                                    qualities = state.qualities,
+                                    onSelect = { q ->
+                                        onSelectQuality(q)
+                                        if (submenuOpenedFromRoot) navigateSideBack() else closeSideSheet()
+                                    }
+                                )
+
+                                PlayerSidePage.VOLUME_BOOST -> VolumeBoostSubmenuContent(
+                                    volumeBoostPercent = state.volumeBoostPercent,
+                                    onBoostChange = onBoostChange
+                                )
+
+                                PlayerSidePage.DECODER -> DecoderSubmenuContent(
+                                    decoderLabel = state.decoderLabel,
+                                    dolbyDecoderLabel = state.dolbyDecoderLabel,
+                                    onDecoderPreferenceChange = onDecoderPreferenceChange,
+                                    onDolbyDecoderChange = onDolbyDecoderChange
+                                )
+
+                                PlayerSidePage.SUBTITLE_APPEARANCE -> SubtitleAppearanceSubmenuContent(
+                                    scalePercent = state.subtitleScalePercent,
+                                    colorLabel = state.subtitleColor,
+                                    bgMode = state.subtitleBgMode,
+                                    onChange = onSubtitleAppearanceChange
+                                )
+
+                                PlayerSidePage.AUTO_HIDE -> AutoHideSubmenuContent(
+                                    currentSeconds = state.autoHideSeconds,
+                                    onSelect = { sec ->
+                                        onHudAutoHideSecondsChange(sec)
+                                        navigateSideBack()
+                                    }
+                                )
+
+                                PlayerSidePage.GESTURES_AND_NORM -> GesturesAndNormSubmenuContent(
+                                    gesturesEnabled = state.gesturesEnabled,
+                                    volumeNormalizationEnabled = state.volumeNormalizationEnabled,
+                                    alwaysShowClock = state.alwaysShowClock,
+                                    onGesturesEnabledChange = onGesturesEnabledChange,
+                                    onVolumeNormalizationChange = onVolumeNormalizationChange,
+                                    onAlwaysShowClockChange = onAlwaysShowClockChange
+                                )
+
+                                PlayerSidePage.STREAM_INFO -> StreamInfoContent(state = state)
+
+                                PlayerSidePage.AUDIO -> AudioSubmenuContent(
+                                    audioTracks = state.audioTracks,
+                                    onSelect = { track ->
+                                        onSelectAudio(track)
+                                        closeSideSheet()
+                                    }
+                                )
+
+                                PlayerSidePage.SUBTITLES -> SubtitlesSubmenuContent(
+                                    subtitleTracks = state.subtitleTracks,
+                                    onSelect = { sub ->
                                         onSelectSubtitle(sub)
-                                        activeModal = PlayerOverlayModal.NONE
+                                        closeSideSheet()
                                     }
                                 )
-                            }
-                        }
-                    }
 
-                    PlayerOverlayModal.EPISODES -> {
-                        SheetHeader("Выбор серии")
-                        LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
-                            itemsIndexed(
-                                items = state.episodes,
-                                key = { idx, ep -> "pep_${ep.season}_${ep.episode}_$idx" },
-                                contentType = { _, _ -> "episode_row" }
-                            ) { idx, ep ->
-                                SheetSelectRow(
-                                    title = "S${ep.season} E${ep.episode} — ${ep.title.ifBlank { "Серия ${ep.episode}" }}",
-                                    selected = idx == state.currentEpisodeIndex,
-                                    onClick = {
+                                PlayerSidePage.EPISODES -> EpisodesSubmenuContent(
+                                    episodes = state.episodes,
+                                    currentEpisodeIndex = state.currentEpisodeIndex,
+                                    onSelect = { idx ->
                                         onSelectEpisode(idx)
-                                        activeModal = PlayerOverlayModal.NONE
+                                        closeSideSheet()
                                     }
                                 )
+
+                                PlayerSidePage.NONE -> Unit
                             }
                         }
                     }
-
-                    else -> Unit
                 }
             }
         }
@@ -956,9 +1100,762 @@ fun PlayerHudOverlay(
 }
 
 @Composable
+private fun SeekFeedbackPill(
+    icon: ImageVector,
+    label: String
+) {
+    val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    Surface(
+        shape = shapeTokens.card,
+        color = semanticColors.playerOverlaySurface
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(28.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun TorrentStatusCompactRow(state: PlayerUiState) {
+    val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    val stage = state.torrStageText.ifBlank { "Буферизация" }
+    val peersText = if (state.torrTotalPeers > 0 || state.torrActivePeers > 0) {
+        "${state.torrActivePeers}/${state.torrTotalPeers}"
+    } else ""
+
+    Surface(
+        shape = shapeTokens.chip,
+        color = semanticColors.playerOverlaySurface
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            TorrentMetricChip(icon = Icons.Outlined.Sync, text = stage)
+            if (state.torrBufferPercent > 0) {
+                TorrentMetricChip(icon = Icons.Outlined.DataUsage, text = "${state.torrBufferPercent}%")
+            }
+            if (peersText.isNotBlank()) {
+                TorrentMetricChip(icon = Icons.Outlined.Group, text = peersText)
+            }
+            if (state.torrSpeedText.isNotBlank()) {
+                TorrentMetricChip(icon = Icons.Outlined.Speed, text = state.torrSpeedText)
+            }
+            if (state.torrBitrateText.isNotBlank()) {
+                TorrentMetricChip(icon = Icons.Outlined.GraphicEq, text = state.torrBitrateText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TorrentMetricChip(
+    icon: ImageVector,
+    text: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun BottomHudActionButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val semanticColors = LocalOpenStreamColors.current
+    val shapeTokens = LocalOpenStreamShapeTokens.current
+    Surface(
+        onClick = onClick,
+        shape = shapeTokens.chip,
+        color = semanticColors.playerOverlaySurface
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 40.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsRootContent(
+    state: PlayerUiState,
+    onOpenPage: (PlayerSidePage) -> Unit,
+    onEnterPip: () -> Unit,
+    onOpenExternal: () -> Unit
+) {
+    val speedLabel = if (state.playbackSpeed == 1.0f || state.playbackSpeed == 2.0f) {
+        "${state.playbackSpeed.toInt()}×"
+    } else {
+        "${state.playbackSpeed}×"
+    }
+    val scaleLabel = if (abs(state.zoomScale - 1.0f) > 0.02f) {
+        "${state.resizeModeLabel} · ${(state.zoomScale * 100).roundToInt()}%"
+    } else {
+        state.resizeModeLabel
+    }
+    val selectedQualityLabel = state.qualities.firstOrNull { it.isSelected }?.label.orEmpty()
+    val gesturesSummary = buildString {
+        append(if (state.gesturesEnabled) "Вкл" else "Выкл")
+        append(" · ")
+        append(if (state.volumeNormalizationEnabled) "Норм." else "Без норм.")
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 6.dp)
+    ) {
+        if (state.episodes.size > 1) {
+            SettingsMenuRow(
+                icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                title = "Серии",
+                value = "${state.currentEpisodeIndex + 1}/${state.episodes.size}",
+                onClick = { onOpenPage(PlayerSidePage.EPISODES) }
+            )
+        }
+        SettingsMenuRow(
+            icon = Icons.Outlined.Speed,
+            title = "Скорость",
+            value = speedLabel,
+            onClick = { onOpenPage(PlayerSidePage.SPEED) }
+        )
+        SettingsMenuRow(
+            icon = Icons.Outlined.AspectRatio,
+            title = "Масштаб картинки",
+            value = scaleLabel,
+            onClick = { onOpenPage(PlayerSidePage.SCALE) }
+        )
+        if (state.qualities.size > 1) {
+            SettingsMenuRow(
+                icon = Icons.Outlined.HighQuality,
+                title = "Качество",
+                value = selectedQualityLabel.ifBlank { "Авто" },
+                onClick = { onOpenPage(PlayerSidePage.QUALITY) }
+            )
+        }
+        SettingsMenuRow(
+            icon = Icons.AutoMirrored.Outlined.VolumeUp,
+            title = "Усиление громкости",
+            value = "${state.volumeBoostPercent}%",
+            onClick = { onOpenPage(PlayerSidePage.VOLUME_BOOST) }
+        )
+        SettingsMenuRow(
+            icon = Icons.Outlined.Memory,
+            title = "Декодер видео и Dolby",
+            value = "${state.decoderLabel} · ${state.dolbyDecoderLabel}",
+            onClick = { onOpenPage(PlayerSidePage.DECODER) }
+        )
+        SettingsMenuRow(
+            icon = Icons.Outlined.Subtitles,
+            title = "Вид субтитров",
+            value = "${state.subtitleScalePercent}% · ${state.subtitleColor}",
+            onClick = { onOpenPage(PlayerSidePage.SUBTITLE_APPEARANCE) }
+        )
+        SettingsMenuRow(
+            icon = Icons.Outlined.Timer,
+            title = "Автоскрытие панели",
+            value = "${state.autoHideSeconds} сек",
+            onClick = { onOpenPage(PlayerSidePage.AUTO_HIDE) }
+        )
+        SettingsMenuRow(
+            icon = Icons.Outlined.TouchApp,
+            title = "Жесты и выравнивание громкости",
+            value = gesturesSummary,
+            onClick = { onOpenPage(PlayerSidePage.GESTURES_AND_NORM) }
+        )
+        SettingsMenuRow(
+            icon = Icons.Outlined.Info,
+            title = "Информация о потоке",
+            value = state.streamContainerFormat,
+            onClick = { onOpenPage(PlayerSidePage.STREAM_INFO) }
+        )
+
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 6.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        )
+
+        SettingsMenuRow(
+            icon = Icons.Outlined.PictureInPictureAlt,
+            title = "PiP",
+            value = "",
+            showChevron = false,
+            onClick = onEnterPip
+        )
+        SettingsMenuRow(
+            icon = Icons.AutoMirrored.Outlined.OpenInNew,
+            title = "Внешний плеер",
+            value = "",
+            showChevron = false,
+            onClick = onOpenExternal
+        )
+    }
+}
+
+@Composable
+private fun SettingsMenuRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    showChevron: Boolean = true,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (value.isNotBlank()) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (showChevron) {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeedSubmenuContent(
+    currentSpeed: Float,
+    onSelect: (Float) -> Unit
+) {
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        itemsIndexed(
+            items = SPEED_STEPS,
+            key = { _, spd -> "spd_$spd" }
+        ) { _, spd ->
+            val label = if (spd == 1.0f || spd == 2.0f) "${spd.toInt()}×" else "${spd}×"
+            SheetSelectRow(
+                title = label,
+                selected = abs(currentSpeed - spd) < 0.01f,
+                onClick = { onSelect(spd) }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScaleSubmenuContent(
+    resizeModeLabel: String,
+    zoomScale: Float,
+    onResizeModeChange: (String) -> Unit,
+    onZoomChange: (Float) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        SettingSectionTitle("Режим кадра")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            RESIZE_MODES.forEach { mode ->
+                ModalChoiceChip(
+                    label = mode,
+                    selected = resizeModeLabel == mode,
+                    onClick = { onResizeModeChange(mode) }
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SettingSectionTitle("Зум: ${(zoomScale * 100).roundToInt()}%")
+            TextButton(onClick = { onZoomChange(1.0f) }) {
+                Text("100%")
+            }
+        }
+        Slider(
+            value = zoomScale.coerceIn(1.0f, 1.8f),
+            onValueChange = onZoomChange,
+            valueRange = 1.0f..1.8f
+        )
+    }
+}
+
+@Composable
+private fun QualitySubmenuContent(
+    qualities: List<PlayerQualityOption>,
+    onSelect: (PlayerQualityOption) -> Unit
+) {
+    if (qualities.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+        ) {
+            Text(
+                text = "Доступно одно качество потока",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    } else {
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            itemsIndexed(
+                items = qualities,
+                key = { idx, q -> "${q.id}_$idx" },
+                contentType = { _, _ -> "quality_row" }
+            ) { _, q ->
+                SheetSelectRow(
+                    title = q.label,
+                    selected = q.isSelected,
+                    onClick = { onSelect(q) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VolumeBoostSubmenuContent(
+    volumeBoostPercent: Int,
+    onBoostChange: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SettingSectionTitle("Усиление: $volumeBoostPercent%")
+            TextButton(onClick = { onBoostChange(100) }) {
+                Text("100%")
+            }
+        }
+        Slider(
+            value = volumeBoostPercent.toFloat().coerceIn(100f, 200f),
+            onValueChange = { onBoostChange(it.roundToInt()) },
+            valueRange = 100f..200f
+        )
+        Text(
+            text = "Диапазон усиления громкости: 100%–200%.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun DecoderSubmenuContent(
+    decoderLabel: String,
+    dolbyDecoderLabel: String,
+    onDecoderPreferenceChange: (String) -> Unit,
+    onDolbyDecoderChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        SettingSectionTitle("Видеодекодер")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Аппаратный", "FFmpeg").forEach { dec ->
+                ModalChoiceChip(
+                    label = dec,
+                    selected = decoderLabel == dec,
+                    onClick = { onDecoderPreferenceChange(dec) }
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+        SettingSectionTitle("Декодер Dolby-звука")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("FFmpeg", "Системный").forEach { mode ->
+                ModalChoiceChip(
+                    label = mode,
+                    selected = dolbyDecoderLabel == mode,
+                    onClick = { onDolbyDecoderChange(mode) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleAppearanceSubmenuContent(
+    scalePercent: Int,
+    colorLabel: String,
+    bgMode: String,
+    onChange: (Int, String, String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        StepperSettingRow(
+            label = "Размер",
+            valueLabel = "$scalePercent%",
+            onPrev = {
+                val idx = SUBTITLE_SCALES.indexOf(scalePercent).takeIf { it >= 0 } ?: 1
+                val nextIdx = (idx - 1 + SUBTITLE_SCALES.size) % SUBTITLE_SCALES.size
+                onChange(SUBTITLE_SCALES[nextIdx], colorLabel, bgMode)
+            },
+            onNext = {
+                val idx = SUBTITLE_SCALES.indexOf(scalePercent).takeIf { it >= 0 } ?: 1
+                val nextIdx = (idx + 1) % SUBTITLE_SCALES.size
+                onChange(SUBTITLE_SCALES[nextIdx], colorLabel, bgMode)
+            }
+        )
+
+        StepperSettingRow(
+            label = "Цвет",
+            valueLabel = colorLabel,
+            onPrev = {
+                val idx = SUBTITLE_COLORS.indexOf(colorLabel).takeIf { it >= 0 } ?: 0
+                val nextIdx = (idx - 1 + SUBTITLE_COLORS.size) % SUBTITLE_COLORS.size
+                onChange(scalePercent, SUBTITLE_COLORS[nextIdx], bgMode)
+            },
+            onNext = {
+                val idx = SUBTITLE_COLORS.indexOf(colorLabel).takeIf { it >= 0 } ?: 0
+                val nextIdx = (idx + 1) % SUBTITLE_COLORS.size
+                onChange(scalePercent, SUBTITLE_COLORS[nextIdx], bgMode)
+            }
+        )
+
+        StepperSettingRow(
+            label = "Фон",
+            valueLabel = bgMode,
+            onPrev = {
+                val idx = SUBTITLE_BG_MODES.indexOf(bgMode).takeIf { it >= 0 } ?: 1
+                val nextIdx = (idx - 1 + SUBTITLE_BG_MODES.size) % SUBTITLE_BG_MODES.size
+                onChange(scalePercent, colorLabel, SUBTITLE_BG_MODES[nextIdx])
+            },
+            onNext = {
+                val idx = SUBTITLE_BG_MODES.indexOf(bgMode).takeIf { it >= 0 } ?: 1
+                val nextIdx = (idx + 1) % SUBTITLE_BG_MODES.size
+                onChange(scalePercent, colorLabel, SUBTITLE_BG_MODES[nextIdx])
+            }
+        )
+
+        val previewTextColor = when (colorLabel) {
+            "Жёлтый" -> Color(0xFFFFE066)
+            "Голубой" -> Color(0xFF5CE1E6)
+            else -> Color.White
+        }
+        val previewBgColor = when (bgMode) {
+            "Без фона" -> Color.Transparent
+            "Чёрный" -> Color.Black
+            else -> Color(0x88000000)
+        }
+        val previewFontSp = (18f * (scalePercent.coerceIn(75, 200) / 100f)).sp
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = previewBgColor
+            ) {
+                Text(
+                    text = "Пример субтитров",
+                    fontSize = previewFontSp,
+                    fontWeight = FontWeight.Bold,
+                    color = previewTextColor,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoHideSubmenuContent(
+    currentSeconds: Int,
+    onSelect: (Int) -> Unit
+) {
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        itemsIndexed(
+            items = AUTO_HIDE_OPTIONS,
+            key = { _, sec -> "ah_$sec" }
+        ) { _, sec ->
+            SheetSelectRow(
+                title = "$sec сек",
+                selected = currentSeconds == sec,
+                onClick = { onSelect(sec) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun GesturesAndNormSubmenuContent(
+    gesturesEnabled: Boolean,
+    volumeNormalizationEnabled: Boolean,
+    alwaysShowClock: Boolean,
+    onGesturesEnabledChange: (Boolean) -> Unit,
+    onVolumeNormalizationChange: (Boolean) -> Unit,
+    onAlwaysShowClockChange: (Boolean) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        ToggleSettingRow(
+            title = "Жесты",
+            subtitle = if (gesturesEnabled) "Включены" else "Выключены",
+            checked = gesturesEnabled,
+            onCheckedChange = onGesturesEnabledChange
+        )
+        ToggleSettingRow(
+            title = "Выравнивание громкости",
+            subtitle = if (volumeNormalizationEnabled) "Включено" else "Выключено",
+            checked = volumeNormalizationEnabled,
+            onCheckedChange = onVolumeNormalizationChange
+        )
+        ToggleSettingRow(
+            title = "Всегда показывать часы",
+            subtitle = if (alwaysShowClock) "Включено" else "Отключено",
+            checked = alwaysShowClock,
+            onCheckedChange = onAlwaysShowClockChange
+        )
+    }
+}
+
+@Composable
+private fun StreamInfoContent(state: PlayerUiState) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        InfoSectionHeader("Общие")
+        InfoKeyValueRow("Плеер", "ExoPlayer")
+        InfoKeyValueRow("Формат", state.streamContainerFormat.ifBlank { "—" })
+        if (state.currentFileName.isNotBlank()) {
+            InfoKeyValueRow("Файл", state.currentFileName)
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+        InfoSectionHeader("Видео")
+        InfoKeyValueRow("Кодек", state.videoCodec.ifBlank { "—" })
+        InfoKeyValueRow("Разрешение", state.videoResolution.ifBlank { "—" })
+        InfoKeyValueRow("Диапазон", state.videoDynamicRange.ifBlank { "—" })
+        InfoKeyValueRow("Декодер", state.videoDecoderName.ifBlank { state.decoderLabel })
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+        InfoSectionHeader("Звук")
+        InfoKeyValueRow("Дорожка", state.activeAudioLabel.ifBlank { "—" })
+        InfoKeyValueRow("Каналы", state.audioChannelsLabel.ifBlank { "—" })
+        InfoKeyValueRow("Кодек", state.audioCodec.ifBlank { "—" })
+    }
+}
+
+@Composable
+private fun AudioSubmenuContent(
+    audioTracks: List<PlayerTrackOption>,
+    onSelect: (PlayerTrackOption) -> Unit
+) {
+    if (audioTracks.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+        ) {
+            Text(
+                text = "Встроенная дорожка по умолчанию",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    } else {
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            itemsIndexed(
+                items = audioTracks,
+                key = { idx, t -> "${t.id}_$idx" },
+                contentType = { _, _ -> "audio_row" }
+            ) { _, track ->
+                val sub = buildList {
+                    if (track.language.isNotBlank()) add(track.language.uppercase())
+                    val ch = formatChannelLayout(track.channelCount)
+                    if (ch.isNotBlank()) add(ch)
+                }.joinToString(" · ")
+                SheetSelectRow(
+                    title = if (sub.isNotBlank()) "${track.label} ($sub)" else track.label,
+                    selected = track.isSelected,
+                    onClick = { onSelect(track) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitlesSubmenuContent(
+    subtitleTracks: List<PlayerTrackOption>,
+    onSelect: (PlayerTrackOption?) -> Unit
+) {
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item(key = "subs_off", contentType = "subtitle_row") {
+            SheetSelectRow(
+                title = "Выключены",
+                selected = subtitleTracks.none { it.isSelected },
+                onClick = { onSelect(null) }
+            )
+        }
+        itemsIndexed(
+            items = subtitleTracks,
+            key = { idx, sub -> "${sub.id}_$idx" },
+            contentType = { _, _ -> "subtitle_row" }
+        ) { _, sub ->
+            SheetSelectRow(
+                title = sub.label,
+                selected = sub.isSelected,
+                onClick = { onSelect(sub) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun EpisodesSubmenuContent(
+    episodes: List<PlayerEpisodeEntry>,
+    currentEpisodeIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        itemsIndexed(
+            items = episodes,
+            key = { idx, ep -> "pep_${ep.season}_${ep.episode}_${ep.torrentFileIndex ?: 0}_$idx" },
+            contentType = { _, _ -> "episode_row" }
+        ) { idx, ep ->
+            val label = when {
+                ep.season > 0 && ep.episode > 0 && ep.title.isNotBlank() ->
+                    "Сезон ${ep.season}, Серия ${ep.episode} «${ep.title}»"
+                ep.season > 0 && ep.episode > 0 ->
+                    "Сезон ${ep.season}, Серия ${ep.episode}"
+                ep.fileName.isNotBlank() -> ep.fileName
+                else -> ep.title.ifBlank { "Серия ${idx + 1}" }
+            }
+            SheetSelectRow(
+                title = label,
+                selected = idx == currentEpisodeIndex,
+                onClick = { onSelect(idx) }
+            )
+        }
+    }
+}
+
+@Composable
 private fun PlayerClockBadge(
     modifier: Modifier = Modifier,
-    verticalPadding: androidx.compose.ui.unit.Dp = 6.dp
+    verticalPadding: Dp = 6.dp
 ) {
     val semanticColors = LocalOpenStreamColors.current
     val shapeTokens = LocalOpenStreamShapeTokens.current
@@ -1042,8 +1939,8 @@ private fun PlayerHudIconButton(
     contentDescription: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    buttonSize: androidx.compose.ui.unit.Dp = 44.dp,
-    iconSize: androidx.compose.ui.unit.Dp = 22.dp,
+    buttonSize: Dp = 44.dp,
+    iconSize: Dp = 22.dp,
     onClick: () -> Unit
 ) {
     val semanticColors = LocalOpenStreamColors.current
@@ -1073,341 +1970,6 @@ private fun PlayerHudIconButton(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PlayerSettingsDialog(
-    state: PlayerUiState,
-    onDismiss: () -> Unit,
-    onSpeedChange: (Float) -> Unit,
-    onResizeModeChange: (String) -> Unit,
-    onZoomChange: (Float) -> Unit,
-    onDecoderPreferenceChange: (String) -> Unit,
-    onBoostChange: (Int) -> Unit,
-    onOpenSubtitleAppearance: () -> Unit,
-    onDolbyDecoderChange: (String) -> Unit,
-    onVolumeNormalizationChange: (Boolean) -> Unit,
-    onGesturesEnabledChange: (Boolean) -> Unit,
-    onHudAutoHideSecondsChange: (Int) -> Unit,
-    onAlwaysShowClockChange: (Boolean) -> Unit,
-    onOpenQuality: () -> Unit,
-    onOpenAudio: () -> Unit,
-    onOpenSubtitles: () -> Unit,
-    onEnterPip: () -> Unit,
-    onOpenExternal: () -> Unit
-) {
-    val shapeTokens = LocalOpenStreamShapeTokens.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .widthIn(min = 320.dp, max = 540.dp)
-                .heightIn(max = 560.dp)
-                .padding(16.dp),
-            shape = shapeTokens.card,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Настройки плеера",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    TextButton(onClick = onDismiss) {
-                        Text("Готово")
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ModalChoiceChip("Качество", false, onOpenQuality)
-                    ModalChoiceChip("Аудио", false, onOpenAudio)
-                    ModalChoiceChip("Субтитры", false, onOpenSubtitles)
-                    ModalChoiceChip("PiP", false, onEnterPip)
-                    ModalChoiceChip("Внешний плеер", false, onOpenExternal)
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                SettingSectionTitle("Скорость")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    SPEED_STEPS.forEach { spd ->
-                        val label = if (spd == 1.0f || spd == 2.0f) "${spd.toInt()}×" else "${spd}×"
-                        ModalChoiceChip(
-                            label = label,
-                            selected = kotlin.math.abs(state.playbackSpeed - spd) < 0.01f,
-                            onClick = { onSpeedChange(spd) }
-                        )
-                    }
-                }
-
-                SettingSectionTitle("Масштаб картинки")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    RESIZE_MODES.forEach { mode ->
-                        ModalChoiceChip(
-                            label = mode,
-                            selected = state.resizeModeLabel == mode,
-                            onClick = { onResizeModeChange(mode) }
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Зум: ${(state.zoomScale * 100).roundToInt()}%",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(84.dp)
-                    )
-                    Slider(
-                        value = state.zoomScale.coerceIn(1.0f, 1.8f),
-                        onValueChange = { onZoomChange(it) },
-                        valueRange = 1.0f..1.8f,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = { onZoomChange(1.0f) }) {
-                        Text("100%")
-                    }
-                }
-
-                SettingSectionTitle("Декодер")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Аппаратный", "FFmpeg").forEach { dec ->
-                        ModalChoiceChip(
-                            label = dec,
-                            selected = state.decoderLabel == dec,
-                            onClick = { onDecoderPreferenceChange(dec) }
-                        )
-                    }
-                }
-
-                SettingSectionTitle("Громкость (усиление ${state.volumeBoostPercent}%)")
-                Slider(
-                    value = state.volumeBoostPercent.toFloat().coerceIn(100f, 200f),
-                    onValueChange = { onBoostChange(it.roundToInt()) },
-                    valueRange = 100f..200f
-                )
-
-                Surface(
-                    onClick = onOpenSubtitleAppearance,
-                    shape = shapeTokens.control,
-                    color = MaterialTheme.colorScheme.surfaceContainer
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("Вид субтитров", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                            Text(
-                                "${state.subtitleScalePercent}% · ${state.subtitleColor} · ${state.subtitleBgMode}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(
-                            Icons.Outlined.ChevronRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                SettingSectionTitle("Декодер Dolby-звука")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("FFmpeg", "Системный").forEach { mode ->
-                        ModalChoiceChip(
-                            label = mode,
-                            selected = state.dolbyDecoderLabel == mode,
-                            onClick = { onDolbyDecoderChange(mode) }
-                        )
-                    }
-                }
-
-                ToggleSettingRow(
-                    title = "Выравнивание громкости",
-                    subtitle = if (state.volumeNormalizationEnabled) "Включено" else "Выключено",
-                    checked = state.volumeNormalizationEnabled,
-                    onCheckedChange = onVolumeNormalizationChange
-                )
-
-                ToggleSettingRow(
-                    title = "Жесты",
-                    subtitle = if (state.gesturesEnabled) "Включены" else "Выключены",
-                    checked = state.gesturesEnabled,
-                    onCheckedChange = onGesturesEnabledChange
-                )
-
-                SettingSectionTitle("Автоскрытие панели")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AUTO_HIDE_OPTIONS.forEach { sec ->
-                        ModalChoiceChip(
-                            label = "$sec сек",
-                            selected = state.autoHideSeconds == sec,
-                            onClick = { onHudAutoHideSecondsChange(sec) }
-                        )
-                    }
-                }
-
-                ToggleSettingRow(
-                    title = "Всегда показывать часы",
-                    subtitle = if (state.alwaysShowClock) "Включено" else "Отключено",
-                    checked = state.alwaysShowClock,
-                    onCheckedChange = onAlwaysShowClockChange
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SubtitleAppearanceDialog(
-    scalePercent: Int,
-    colorLabel: String,
-    bgMode: String,
-    onChange: (Int, String, String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val shapeTokens = LocalOpenStreamShapeTokens.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 300.dp, max = 460.dp)
-                .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Surface(
-                shape = shapeTokens.card,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Вид субтитров",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        TextButton(onClick = onDismiss) {
-                            Text("Закрыть")
-                        }
-                    }
-
-                    StepperSettingRow(
-                        label = "Размер",
-                        valueLabel = "$scalePercent%",
-                        onPrev = {
-                            val idx = SUBTITLE_SCALES.indexOf(scalePercent).takeIf { it >= 0 } ?: 1
-                            val nextIdx = (idx - 1 + SUBTITLE_SCALES.size) % SUBTITLE_SCALES.size
-                            onChange(SUBTITLE_SCALES[nextIdx], colorLabel, bgMode)
-                        },
-                        onNext = {
-                            val idx = SUBTITLE_SCALES.indexOf(scalePercent).takeIf { it >= 0 } ?: 1
-                            val nextIdx = (idx + 1) % SUBTITLE_SCALES.size
-                            onChange(SUBTITLE_SCALES[nextIdx], colorLabel, bgMode)
-                        }
-                    )
-
-                    StepperSettingRow(
-                        label = "Цвет",
-                        valueLabel = colorLabel,
-                        onPrev = {
-                            val idx = SUBTITLE_COLORS.indexOf(colorLabel).takeIf { it >= 0 } ?: 0
-                            val nextIdx = (idx - 1 + SUBTITLE_COLORS.size) % SUBTITLE_COLORS.size
-                            onChange(scalePercent, SUBTITLE_COLORS[nextIdx], bgMode)
-                        },
-                        onNext = {
-                            val idx = SUBTITLE_COLORS.indexOf(colorLabel).takeIf { it >= 0 } ?: 0
-                            val nextIdx = (idx + 1) % SUBTITLE_COLORS.size
-                            onChange(scalePercent, SUBTITLE_COLORS[nextIdx], bgMode)
-                        }
-                    )
-
-                    StepperSettingRow(
-                        label = "Фон",
-                        valueLabel = bgMode,
-                        onPrev = {
-                            val idx = SUBTITLE_BG_MODES.indexOf(bgMode).takeIf { it >= 0 } ?: 1
-                            val nextIdx = (idx - 1 + SUBTITLE_BG_MODES.size) % SUBTITLE_BG_MODES.size
-                            onChange(scalePercent, colorLabel, SUBTITLE_BG_MODES[nextIdx])
-                        },
-                        onNext = {
-                            val idx = SUBTITLE_BG_MODES.indexOf(bgMode).takeIf { it >= 0 } ?: 1
-                            val nextIdx = (idx + 1) % SUBTITLE_BG_MODES.size
-                            onChange(scalePercent, colorLabel, SUBTITLE_BG_MODES[nextIdx])
-                        }
-                    )
-                }
-            }
-
-            val previewTextColor = when (colorLabel) {
-                "Жёлтый" -> Color(0xFFFFE066)
-                "Голубой" -> Color(0xFF5CE1E6)
-                else -> Color.White
-            }
-            val previewBgColor = when (bgMode) {
-                "Без фона" -> Color.Transparent
-                "Чёрный" -> Color.Black
-                else -> Color(0x88000000)
-            }
-            val previewFontSp = (18f * (scalePercent.coerceIn(75, 200) / 100f)).sp
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = previewBgColor
-            ) {
-                Text(
-                    text = "Пример субтитров",
-                    fontSize = previewFontSp,
-                    fontWeight = FontWeight.Bold,
-                    color = previewTextColor,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
-    }
-}
-
 @Composable
 private fun StepperSettingRow(
     label: String,
@@ -1423,13 +1985,13 @@ private fun StepperSettingRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1445,8 +2007,10 @@ private fun StepperSettingRow(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.widthIn(min = 96.dp),
-                    textAlign = TextAlign.Center
+                    modifier = Modifier.widthIn(min = 80.dp),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 IconButton(onClick = onNext) {
                     Icon(
@@ -1455,69 +2019,6 @@ private fun StepperSettingRow(
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StreamInfoDialog(
-    state: PlayerUiState,
-    onDismiss: () -> Unit
-) {
-    val shapeTokens = LocalOpenStreamShapeTokens.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .widthIn(min = 320.dp, max = 500.dp)
-                .heightIn(max = 520.dp)
-                .padding(16.dp),
-            shape = shapeTokens.card,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Информация о потоке",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    TextButton(onClick = onDismiss) {
-                        Text("Закрыть")
-                    }
-                }
-
-                InfoSectionHeader("Общие")
-                InfoKeyValueRow("Плеер", "ExoPlayer")
-                InfoKeyValueRow("Формат", state.streamContainerFormat)
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                InfoSectionHeader("Видео")
-                InfoKeyValueRow("Кодек", state.videoCodec)
-                InfoKeyValueRow("Разрешение", state.videoResolution)
-                InfoKeyValueRow("Диапазон", state.videoDynamicRange)
-                InfoKeyValueRow("Декодер", state.videoDecoderName.ifBlank { state.decoderLabel })
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                InfoSectionHeader("Звук")
-                InfoKeyValueRow("Каналы", state.audioChannelsLabel)
-                InfoKeyValueRow("Кодек", state.audioCodec)
             }
         }
     }
@@ -1545,11 +2046,16 @@ private fun InfoKeyValueRow(key: String, value: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f, fill = false)
         )
     }
 }
@@ -1616,23 +2122,12 @@ private fun ToggleSettingRow(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange)
         }
     }
-}
-
-@Composable
-private fun SheetHeader(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-    )
 }
 
 @Composable
@@ -1648,24 +2143,58 @@ private fun SheetSelectRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             if (selected) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Icon(
                     imageVector = Icons.Outlined.Check,
                     contentDescription = "Активно",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+    }
+}
+
+private fun sidePageTitle(page: PlayerSidePage): String = when (page) {
+    PlayerSidePage.SETTINGS_ROOT -> "Настройки плеера"
+    PlayerSidePage.SPEED -> "Скорость"
+    PlayerSidePage.SCALE -> "Масштаб картинки"
+    PlayerSidePage.QUALITY -> "Качество"
+    PlayerSidePage.VOLUME_BOOST -> "Усиление громкости"
+    PlayerSidePage.DECODER -> "Декодер видео и Dolby"
+    PlayerSidePage.SUBTITLE_APPEARANCE -> "Вид субтитров"
+    PlayerSidePage.AUTO_HIDE -> "Автоскрытие панели"
+    PlayerSidePage.GESTURES_AND_NORM -> "Жесты и выравнивание"
+    PlayerSidePage.STREAM_INFO -> "Информация о потоке"
+    PlayerSidePage.AUDIO -> "Аудиодорожки"
+    PlayerSidePage.SUBTITLES -> "Субтитры"
+    PlayerSidePage.EPISODES -> "Выбор серии"
+    PlayerSidePage.NONE -> ""
+}
+
+private fun buildTitleLine(state: PlayerUiState): String = buildString {
+    append(state.title)
+    if (state.subtitleLine.isNotBlank()) {
+        append(" · ")
+        append(state.subtitleLine)
+    } else {
+        state.year?.takeIf { it > 0 }?.let { y ->
+            if (!state.title.contains("($y)")) {
+                append(" ($y)")
             }
         }
     }
@@ -1674,8 +2203,9 @@ private fun SheetSelectRow(
 private fun buildStreamMetadataLine(state: PlayerUiState): String {
     return buildList {
         if (state.codecBadge.isNotBlank()) add(state.codecBadge)
-        if (state.activeAudioLabel.isNotBlank()) add(state.activeAudioLabel)
-        if (state.audioChannelsLabel.isNotBlank() && state.audioChannelsLabel != "—") add(state.audioChannelsLabel)
+        if (state.streamContainerFormat.isNotBlank()) add(state.streamContainerFormat)
+        val audioOrVoice = state.activeAudioLabel.ifBlank { state.voiceLabel }
+        if (audioOrVoice.isNotBlank()) add(audioOrVoice)
         if (state.dvFallbackActive) add("DV→HEVC")
     }.joinToString(" · ")
 }

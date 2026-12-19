@@ -36,10 +36,14 @@ import org.openstream.player.data.local.SettingsDataStore
 import org.openstream.player.data.offline.OfflineDownloader
 import org.openstream.player.data.repository.DirectTorrentAggregator
 import org.openstream.player.data.repository.MediaRepository
+import org.openstream.player.data.torrserver.TorrFileStat
+import org.openstream.player.data.torrserver.TorrServeClient
 import org.openstream.player.data.torrserver.TorrServeManager
 import org.openstream.player.player.PlayerEpisodeEntry
 import org.openstream.player.player.PlayerLaunchRequest
 import org.openstream.player.ui.components.StreamErrorNotice
+import org.openstream.player.ui.components.TorrentFilterEngine
+import kotlinx.coroutines.delay
 import java.util.Locale
 import java.util.UUID
 
@@ -54,16 +58,54 @@ data class SourcePickerState(
 )
 
 @Immutable
+data class TorrentLaunchStatus(
+    val torrentKey: String,
+    val stageText: String
+)
+
+@Immutable
+data class TorrentFileUiItem(
+    val fileId: Int,
+    val path: String,
+    val fileName: String,
+    val lengthBytes: Long,
+    val sizeLabel: String,
+    val seasonNumber: Int?,
+    val episodeNumber: Int?,
+    val episodeTitle: String = "",
+    val containerFormat: String = ""
+)
+
+@Immutable
+data class ActiveTorrentFilesState(
+    val infoHash: String,
+    val torrentKey: String,
+    val torrentTitle: String,
+    val torrentLink: String,
+    val torrentVoice: String? = null,
+    val torrentQuality: String? = null,
+    val files: List<TorrentFileUiItem> = emptyList()
+)
+
+@Immutable
 data class MovieDetailUiState(
     val isLoading: Boolean = true,
     val movie: MovieDetails? = null,
     val people: List<PersonCreditBrief> = emptyList(),
     val sources: VideoSourcesBundle = VideoSourcesBundle(),
+    val episodeNames: List<EpisodeNameInfo> = emptyList(),
     val torrents: List<TorrentEntry> = emptyList(),
     val torrentSearchQuery: String = "",
     val isSearchingTorrents: Boolean = false,
+    val torrentLaunchStatus: TorrentLaunchStatus? = null,
+    val activeTorrentFiles: ActiveTorrentFilesState? = null,
     val launchedTorrentKeys: Set<String> = emptySet(),
+    val watchedTorrentKeys: Set<String> = emptySet(),
     val lastTorrentKey: String? = null,
+    val lastTorrentResumeLabel: String? = null,
+    val watchedTorrentFileKeys: Set<String> = emptySet(),
+    val torrentFileProgressRatios: Map<String, Float> = emptyMap(),
+    val lastTorrentFileByHash: Map<String, Int> = emptyMap(),
     val torrServerWarning: String? = null,
     val selectedSeason: Int = 1,
     val preferredQuality: String = "",
@@ -84,6 +126,7 @@ sealed interface MovieDetailEffect {
     data class OpenPerson(val personId: String) : MovieDetailEffect
     data class OpenMovie(val movieId: String, val mediaType: String) : MovieDetailEffect
     data class OpenTrailer(val youtubeKey: String) : MovieDetailEffect
+    data object OpenTorrentFiles : MovieDetailEffect
     data class LaunchInternalPlayer(val request: PlayerLaunchRequest) : MovieDetailEffect
     data class LaunchExternalPlayer(
         val url: String,
@@ -112,6 +155,7 @@ class MovieDetailViewModel(
     val effects = _effects.receiveAsFlow()
 
     private var torrentSearchJob: Job? = null
+    private var torrentLaunchJob: Job? = null
     private var toggleScreenJob: Job? = null
 
     init {
@@ -140,23 +184,89 @@ class MovieDetailViewModel(
         }
         viewModelScope.launch {
             libraryDao.observeEpisodeWatches(movieId)
-                .map { list -> list.map { "${it.season}|${it.episode}" }.toSet() }
+                .map { list ->
+                    list.filter { it.infoHash.isBlank() }
+                        .map { "${it.season}|${it.episode}" }
+                        .toSet()
+                }
                 .flowOn(Dispatchers.Default)
                 .collect { keys ->
                     _uiState.update { cur -> cur.copy(watchedEpisodeKeys = keys) }
                 }
         }
         viewModelScope.launch {
+            libraryDao.observeTorrentWatchesForMovie(movieId)
+                .map { list ->
+                    val fileKeys = list.map { "${it.infoHash.lowercase(Locale.ROOT)}|${it.fileId}" }.toSet()
+                    val hashes = list.map { it.infoHash.lowercase(Locale.ROOT) }.toSet()
+                    fileKeys to hashes
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { (fileKeys, hashes) ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            watchedTorrentFileKeys = fileKeys,
+                            watchedTorrentKeys = hashes
+                        )
+                    }
+                }
+        }
+        viewModelScope.launch {
             libraryDao.observeProgressForMovie(movieId)
                 .map { list ->
-                    list.mapNotNull { p ->
-                        if (p.durationMs <= 0L) null
-                        else "${p.season}|${p.episode}" to (p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f)
-                    }.toMap()
+                    list.filter { it.infoHash.isBlank() && it.durationMs > 0L }
+                        .associate { p ->
+                            "${p.season}|${p.episode}" to (p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f)
+                        }
                 }
                 .flowOn(Dispatchers.Default)
                 .collect { map ->
                     _uiState.update { it.copy(episodeProgressRatios = map) }
+                }
+        }
+        viewModelScope.launch {
+            libraryDao.observeTorrentProgressForMovie(movieId)
+                .flowOn(Dispatchers.Default)
+                .collect { list ->
+                    val ratios = buildMap<String, Float> {
+                        for (p in list) {
+                            if (p.durationMs > 0L && p.positionMs > 0L) {
+                                val hash = p.infoHash.lowercase(Locale.ROOT)
+                                put("$hash|${p.fileId}", (p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                    val lastByHash = buildMap<String, Int> {
+                        for (p in list) {
+                            val hash = p.infoHash.lowercase(Locale.ROOT)
+                            if (hash.isNotBlank() && p.fileId > 0 && !containsKey(hash)) {
+                                put(hash, p.fileId)
+                            }
+                        }
+                    }
+                    val latest = list.firstOrNull()
+                    _uiState.update { cur ->
+                        val resumeLabel = latest?.let { p ->
+                            when {
+                                p.season > 0 && p.episode > 0 -> {
+                                    val epName = cur.episodeNames
+                                        .firstOrNull { it.season == p.season && it.episode == p.episode }
+                                        ?.title
+                                        ?.takeIf { it.isNotBlank() }
+                                    if (epName != null) "С${p.season} Э${p.episode} «$epName»"
+                                    else "Сезон ${p.season}, Серия ${p.episode}"
+                                }
+                                p.fileId > 0 -> "Файл #${p.fileId}"
+                                else -> null
+                            }
+                        }
+                        cur.copy(
+                            torrentFileProgressRatios = ratios,
+                            lastTorrentFileByHash = lastByHash,
+                            lastTorrentResumeLabel = resumeLabel,
+                            lastTorrentKey = cur.lastTorrentKey ?: latest?.infoHash?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+                        )
+                    }
                 }
         }
         viewModelScope.launch {
@@ -218,6 +328,20 @@ class MovieDetailViewModel(
                 normalizeAndMergeSources(rawSources, epNames) to
                     (details.directors + details.cast).distinctBy { it.id }.toList()
             }
+            val mergedEpisodeNames = if (epNames.isNotEmpty()) {
+                epNames
+            } else {
+                mergedSources.seasons.flatMap { s ->
+                    s.episodes.map { ep ->
+                        EpisodeNameInfo(
+                            season = ep.season,
+                            episode = ep.episode,
+                            title = ep.title,
+                            overview = ep.overview
+                        )
+                    }
+                }
+            }
             val initialTorrentQuery = details.originalTitle?.takeIf { it.isNotBlank() } ?: details.title
             val launchedTorrents = settingsDataStore.getLaunchedTorrentsAsync(movieId)
             val lastTorrent = settingsDataStore.getLastTorrentKeyAsync(movieId)
@@ -229,10 +353,11 @@ class MovieDetailViewModel(
                     movie = details,
                     people = people,
                     sources = mergedSources,
+                    episodeNames = mergedEpisodeNames,
                     torrents = torrents,
                     torrentSearchQuery = cur.torrentSearchQuery.ifBlank { initialTorrentQuery },
                     launchedTorrentKeys = launchedTorrents,
-                    lastTorrentKey = lastTorrent,
+                    lastTorrentKey = lastTorrent ?: cur.lastTorrentKey,
                     lastRootVoiceKey = lastRootVoice,
                     selectedSeason = mergedSources.seasons.firstOrNull()?.season ?: 1
                 )
@@ -597,58 +722,248 @@ class MovieDetailViewModel(
 
     fun playTorrent(torrent: TorrentEntry) {
         val movie = _uiState.value.movie ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isResolvingStream = true, torrServerWarning = null) }
+        val tKey = TorrentFilterEngine.torrentKey(torrent)
+        torrentLaunchJob?.cancel()
+        torrentLaunchJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    torrentLaunchStatus = TorrentLaunchStatus(tKey, "Запуск TorrServe..."),
+                    torrServerWarning = null
+                )
+            }
+
             val ready = withContext(Dispatchers.IO) { torrServeManager.ensureReady() }
             if (ready.isFailure) {
                 val msg = ready.exceptionOrNull()?.message ?: "TorrServer недоступен"
-                _uiState.update { it.copy(isResolvingStream = false, torrServerWarning = msg) }
+                _uiState.update { it.copy(torrentLaunchStatus = null, torrServerWarning = msg) }
                 _effects.send(MovieDetailEffect.Toast(msg))
                 return@launch
             }
 
-            val tKey = torrent.infoHash?.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
-                ?: torrent.magnetOrUrl.trim()
+            _uiState.update {
+                it.copy(
+                    torrentLaunchStatus = TorrentLaunchStatus(tKey, "Получение метаданных торрента...")
+                )
+            }
+
+            val client = torrServeManager.client
+            val metadataResult = withContext(Dispatchers.IO) {
+                val addRes = client.addTorrentWithStats(
+                    link = torrent.magnetOrUrl,
+                    title = movie.title,
+                    poster = movie.posterUrl.orEmpty()
+                )
+                if (addRes.isFailure) {
+                    return@withContext Result.failure<Pair<String, List<TorrFileStat>>>(
+                        addRes.exceptionOrNull() ?: IllegalStateException("Не удалось добавить торрент в TorrServer")
+                    )
+                }
+                val added = addRes.getOrThrow()
+                val resolvedHash = added.hash.ifBlank { torrent.infoHash.orEmpty() }.lowercase(Locale.ROOT)
+                var videoFiles = added.files
+                if (videoFiles.isEmpty()) {
+                    val statLink = resolvedHash.ifBlank { torrent.magnetOrUrl }
+                    for (attempt in 0 until 3) {
+                        val stat = client.getStreamStat(statLink).getOrNull()
+                            ?: client.getStreamStat(torrent.magnetOrUrl).getOrNull()
+                        if (stat != null && stat.files.isNotEmpty()) {
+                            videoFiles = TorrServeClient.filterAndSortVideoFiles(stat.files)
+                            break
+                        }
+                        if (attempt < 2) delay(600L)
+                    }
+                }
+                Result.success(resolvedHash to videoFiles)
+            }
+
+            val (resolvedHash, videoFiles) = metadataResult.getOrElse { err ->
+                val errMsg = err.message ?: "Не удалось получить метаданные торрента"
+                _uiState.update { it.copy(torrentLaunchStatus = null, torrServerWarning = errMsg) }
+                _effects.send(MovieDetailEffect.Toast(errMsg))
+                return@launch
+            }
+
+            if (videoFiles.isEmpty()) {
+                val msg = "В раздаче не найдены видеофайлы"
+                _uiState.update { it.copy(torrentLaunchStatus = null) }
+                _effects.send(MovieDetailEffect.Toast(msg))
+                return@launch
+            }
+
             val updatedKeys = settingsDataStore.markTorrentLaunchedAsync(movie.id, tKey)
             _uiState.update {
                 it.copy(
+                    torrentLaunchStatus = null,
                     launchedTorrentKeys = updatedKeys,
                     lastTorrentKey = tKey
                 )
             }
 
+            val linkForStream = resolvedHash.ifBlank { torrent.magnetOrUrl }
             val settings = settingsDataStore.settingsFlow.first()
-            if (settings.useExternalPlayer) {
-                val client = torrServeManager.client
-                val addResult = client.addTorrent(torrent.magnetOrUrl, movie.title, movie.posterUrl.orEmpty())
-                if (addResult.isFailure) {
-                    val errMsg = addResult.exceptionOrNull()?.message ?: "Не удалось добавить торрент в TorrServer"
-                    _uiState.update { it.copy(isResolvingStream = false, torrServerWarning = errMsg) }
-                    _effects.send(MovieDetailEffect.Toast(errMsg))
-                    return@launch
-                }
-                val stat = client.getStreamStat(torrent.magnetOrUrl).getOrNull()
-                val fileId = stat?.files?.maxByOrNull { it.length }?.id ?: 1
-                val streamUrl = client.buildStreamPlayUrl(torrent.magnetOrUrl, fileId)
-                _uiState.update { it.copy(isResolvingStream = false) }
-                _effects.send(MovieDetailEffect.LaunchExternalPlayer(streamUrl, movie.title, emptyMap()))
-            } else {
-                _uiState.update { it.copy(isResolvingStream = false) }
-                _effects.send(
-                    MovieDetailEffect.LaunchInternalPlayer(
-                        PlayerLaunchRequest(
-                            movieId = movie.id,
-                            title = movie.title,
-                            year = movie.year,
-                            mediaType = movie.mediaType.apiValue,
-                            posterUrl = movie.posterUrl,
-                            sourceType = DownloadSourceType.TORRENT.name,
-                            initialTorrentLink = torrent.magnetOrUrl
+
+            if (videoFiles.size == 1) {
+                val singleFile = videoFiles.first()
+                val container = TorrServeClient.containerFormatFromFileName(singleFile.fileName).orEmpty()
+                val streamUrl = client.buildStreamPlayUrl(linkForStream, singleFile.id)
+                if (settings.useExternalPlayer) {
+                    _effects.send(MovieDetailEffect.LaunchExternalPlayer(streamUrl, movie.title, emptyMap()))
+                } else {
+                    val parsed = TorrServeClient.parseEpisodeInfo(singleFile.path)
+                    val epSeason = if (parsed.episodeNumber != null) (parsed.seasonNumber ?: 1) else 0
+                    val epNum = parsed.episodeNumber ?: 0
+                    val singleEntry = PlayerEpisodeEntry(
+                        season = epSeason,
+                        episode = epNum,
+                        title = "",
+                        playbackKey = torrent.magnetOrUrl,
+                        torrentFileIndex = singleFile.id,
+                        fileName = singleFile.fileName,
+                        containerFormat = container
+                    )
+                    _effects.send(
+                        MovieDetailEffect.LaunchInternalPlayer(
+                            PlayerLaunchRequest(
+                                movieId = movie.id,
+                                title = movie.title,
+                                year = movie.year,
+                                mediaType = movie.mediaType.apiValue,
+                                posterUrl = movie.posterUrl,
+                                sourceType = DownloadSourceType.TORRENT.name,
+                                initialSeason = epSeason,
+                                initialEpisode = epNum,
+                                initialTorrentLink = torrent.magnetOrUrl,
+                                initialTorrentHash = resolvedHash,
+                                initialTorrentFileIndex = singleFile.id,
+                                initialContainerFormat = container,
+                                initialVoiceLabel = torrent.voice,
+                                directStreamUrl = streamUrl,
+                                episodes = listOf(singleEntry)
+                            )
                         )
                     )
-                )
+                }
+            } else {
+                val nameMap = _uiState.value.episodeNames.associateBy { "${it.season}|${it.episode}" }
+                val uiItems = videoFiles.map { file ->
+                    val parsed = TorrServeClient.parseEpisodeInfo(file.path)
+                    val lookupSeason = parsed.seasonNumber ?: 1
+                    val epTitle = if (parsed.episodeNumber != null) {
+                        nameMap["$lookupSeason|${parsed.episodeNumber}"]?.title.orEmpty()
+                    } else {
+                        ""
+                    }
+                    TorrentFileUiItem(
+                        fileId = file.id,
+                        path = file.path,
+                        fileName = file.fileName,
+                        lengthBytes = file.length,
+                        sizeLabel = formatFileSizeBytes(file.length),
+                        seasonNumber = parsed.seasonNumber,
+                        episodeNumber = parsed.episodeNumber,
+                        episodeTitle = epTitle,
+                        containerFormat = TorrServeClient.containerFormatFromFileName(file.fileName).orEmpty()
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        activeTorrentFiles = ActiveTorrentFilesState(
+                            infoHash = resolvedHash,
+                            torrentKey = tKey,
+                            torrentTitle = torrent.title,
+                            torrentLink = torrent.magnetOrUrl,
+                            torrentVoice = torrent.voice,
+                            torrentQuality = torrent.quality,
+                            files = uiItems
+                        )
+                    )
+                }
+                _effects.send(MovieDetailEffect.OpenTorrentFiles)
             }
         }
+    }
+
+    fun playTorrentFile(item: TorrentFileUiItem) {
+        val active = _uiState.value.activeTorrentFiles ?: return
+        val movie = _uiState.value.movie ?: return
+        viewModelScope.launch {
+            val linkForStream = active.infoHash.ifBlank { active.torrentLink }
+            val streamUrl = torrServeManager.client.buildStreamPlayUrl(linkForStream, item.fileId)
+            val settings = settingsDataStore.settingsFlow.first()
+            if (settings.useExternalPlayer) {
+                val label = formatTorrentEpisodeSubtitle(item).ifBlank { item.fileName }
+                _effects.send(MovieDetailEffect.LaunchExternalPlayer(streamUrl, "${movie.title} · $label", emptyMap()))
+                return@launch
+            }
+
+            val episodeEntries = active.files.map { f ->
+                val epSeason = if (f.episodeNumber != null) (f.seasonNumber ?: 1) else (f.seasonNumber ?: 0)
+                val epNum = f.episodeNumber ?: 0
+                PlayerEpisodeEntry(
+                    season = epSeason,
+                    episode = epNum,
+                    title = f.episodeTitle,
+                    playbackKey = active.torrentLink,
+                    torrentFileIndex = f.fileId,
+                    fileName = f.fileName,
+                    containerFormat = f.containerFormat
+                )
+            }
+            val selectedSeason = if (item.episodeNumber != null) (item.seasonNumber ?: 1) else (item.seasonNumber ?: 0)
+            val selectedEp = item.episodeNumber ?: 0
+
+            _effects.send(
+                MovieDetailEffect.LaunchInternalPlayer(
+                    PlayerLaunchRequest(
+                        movieId = movie.id,
+                        title = movie.title,
+                        year = movie.year,
+                        mediaType = movie.mediaType.apiValue,
+                        posterUrl = movie.posterUrl,
+                        sourceType = DownloadSourceType.TORRENT.name,
+                        initialSeason = selectedSeason,
+                        initialEpisode = selectedEp,
+                        initialTorrentLink = active.torrentLink,
+                        initialTorrentHash = active.infoHash,
+                        initialTorrentFileIndex = item.fileId,
+                        initialContainerFormat = item.containerFormat,
+                        initialVoiceLabel = active.torrentVoice,
+                        directStreamUrl = streamUrl,
+                        episodes = episodeEntries
+                    )
+                )
+            )
+        }
+    }
+
+    fun downloadTorrentFile(item: TorrentFileUiItem) {
+        val active = _uiState.value.activeTorrentFiles ?: return
+        val movie = _uiState.value.movie ?: return
+        viewModelScope.launch {
+            val subtitle = formatTorrentEpisodeSubtitle(item)
+            val downloadTitle = if (subtitle.isNotBlank()) "${movie.title} · $subtitle" else "${movie.title} · ${item.fileName}"
+            val playbackKey = OfflineDownloader.buildTorrentPlaybackKey(active.torrentLink, item.fileId)
+            offlineDownloader.enqueue(
+                movieId = movie.id,
+                title = downloadTitle,
+                posterUrl = movie.posterUrl,
+                mediaType = movie.mediaType.apiValue,
+                season = if (item.episodeNumber != null) (item.seasonNumber ?: 1) else 0,
+                episode = item.episodeNumber ?: 0,
+                voiceLabel = active.torrentVoice.orEmpty(),
+                playbackKey = playbackKey,
+                sourceType = DownloadSourceType.TORRENT
+            ).fold(
+                onSuccess = { _effects.send(MovieDetailEffect.Toast("Серия добавлена в загрузки")) },
+                onFailure = { _effects.send(MovieDetailEffect.Toast(it.message ?: "Ошибка загрузки")) }
+            )
+        }
+    }
+
+    fun cancelTorrentLaunch() {
+        torrentLaunchJob?.cancel()
+        torrentLaunchJob = null
+        _uiState.update { it.copy(torrentLaunchStatus = null) }
     }
 
     fun downloadTorrent(torrent: TorrentEntry) {
@@ -731,5 +1046,33 @@ class MovieDetailViewModel(
             initialPlaybackKey = playbackKey,
             episodes = episodeEntries
         )
+    }
+}
+
+private val RU_LOCALE = Locale.forLanguageTag("ru-RU")
+
+fun formatFileSizeBytes(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+    return if (gb >= 1.0) {
+        String.format(RU_LOCALE, "%.2f ГБ", gb)
+    } else {
+        val mb = bytes / (1024.0 * 1024.0)
+        String.format(RU_LOCALE, "%.0f МБ", mb)
+    }
+}
+
+fun formatTorrentEpisodeSubtitle(item: TorrentFileUiItem): String {
+    val ep = item.episodeNumber
+    val season = item.seasonNumber
+    return when {
+        ep != null -> {
+            val effSeason = season ?: 1
+            val base = "Сезон $effSeason, Серия $ep"
+            if (item.episodeTitle.isNotBlank()) "$base «${item.episodeTitle}»" else base
+        }
+        season != null && season > 0 -> "Сезон $season"
+        item.containerFormat.isNotBlank() -> item.containerFormat
+        else -> ""
     }
 }

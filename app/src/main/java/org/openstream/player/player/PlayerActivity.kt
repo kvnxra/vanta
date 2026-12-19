@@ -15,8 +15,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
-import android.util.TypedValue
-import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -49,7 +47,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
-import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultDataSource
@@ -85,6 +82,7 @@ import org.openstream.player.data.local.EpisodeWatchEntity
 import org.openstream.player.data.local.WatchHistoryEntity
 import org.openstream.player.data.local.WatchProgressEntity
 import org.openstream.player.data.resolver.VideoCodecSupport
+import org.openstream.player.data.torrserver.TorrServeClient
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -105,7 +103,6 @@ class PlayerActivity : ComponentActivity() {
 
     private var exoPlayer: ExoPlayer? = null
     private var playerViewRef: PlayerView? = null
-    private var subtitleViewRef: SubtitleView? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var dynamicsProcessing: Any? = null
 
@@ -114,6 +111,11 @@ class PlayerActivity : ComponentActivity() {
     private var currentStreamHeaders: Map<String, String> = emptyMap()
     private var currentStreamSubtitles: List<ExternalSubtitle> = emptyList()
     private var currentTorrentHash: String? = null
+    private var currentTorrentFileId: Int = 0
+    private var currentKnownContainer: String = ""
+    private var currentVideoBitrateBps: Int = 0
+    private var currentAudioBitrateBps: Int = 0
+    private var currentFileSizeBytes: Long = 0L
     private var currentVideoSize: VideoSize = VideoSize.UNKNOWN
     private var adSkips: List<AdSkipInterval> = emptyList()
     private var collapsAudioLabels: Map<Int, String> = emptyMap()
@@ -141,8 +143,16 @@ class PlayerActivity : ComponentActivity() {
             }
 
         val startEpIndex = launchRequest.episodes.indexOfFirst {
-            it.season == launchRequest.initialSeason && it.episode == launchRequest.initialEpisode
+            if (launchRequest.initialTorrentFileIndex != null && it.torrentFileIndex != null) {
+                it.torrentFileIndex == launchRequest.initialTorrentFileIndex
+            } else {
+                it.season == launchRequest.initialSeason && it.episode == launchRequest.initialEpisode
+            }
         }.coerceAtLeast(0)
+
+        currentTorrentHash = launchRequest.initialTorrentHash?.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
+        currentTorrentFileId = launchRequest.initialTorrentFileIndex ?: 0
+        currentKnownContainer = launchRequest.initialContainerFormat.orEmpty()
 
         val settings = appContainer.currentSettings
         val decoderLabel = if (settings.decoderPreference == DecoderPreference.PREFER_FFMPEG) {
@@ -157,7 +167,10 @@ class PlayerActivity : ComponentActivity() {
                 year = launchRequest.year,
                 episodes = launchRequest.episodes,
                 currentEpisodeIndex = startEpIndex,
-                isLandscape = true,
+                isTorrent = launchRequest.sourceType == DownloadSourceType.TORRENT.name,
+                voiceLabel = launchRequest.initialVoiceLabel.orEmpty(),
+                streamContainerFormat = currentKnownContainer,
+                isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
                 decoderLabel = decoderLabel,
                 dolbyDecoderLabel = settings.dolbyDecoderMode,
                 volumeNormalizationEnabled = settings.volumeNormalizationEnabled,
@@ -205,24 +218,14 @@ class PlayerActivity : ComponentActivity() {
                                     player = exoPlayer
                                     resizeMode = resolveResizeMode(state.resizeModeLabel)
                                 }
-                                val sv = SubtitleView(ctx).apply {
-                                    applySubtitleStyle(
-                                        scalePercent = state.subtitleScalePercent,
-                                        colorLabel = state.subtitleColor,
-                                        bgMode = state.subtitleBgMode
-                                    )
-                                }
                                 playerViewRef = pv
-                                subtitleViewRef = sv
-                                addView(
-                                    pv,
-                                    FrameLayout.LayoutParams(
-                                        FrameLayout.LayoutParams.MATCH_PARENT,
-                                        FrameLayout.LayoutParams.MATCH_PARENT
-                                    )
+                                applySubtitleStyle(
+                                    scalePercent = state.subtitleScalePercent,
+                                    colorLabel = state.subtitleColor,
+                                    bgMode = state.subtitleBgMode
                                 )
                                 addView(
-                                    sv,
+                                    pv,
                                     FrameLayout.LayoutParams(
                                         FrameLayout.LayoutParams.MATCH_PARENT,
                                         FrameLayout.LayoutParams.MATCH_PARENT
@@ -255,14 +258,14 @@ class PlayerActivity : ComponentActivity() {
                             lastInteractionMs = System.currentTimeMillis()
                             uiState.update { it.copy(isLocked = !it.isLocked, isHudVisible = true) }
                         },
-                        onToggleOrientation = {
-                            lastInteractionMs = System.currentTimeMillis()
-                            toggleOrientation()
-                        },
                         onPlayPause = {
                             lastInteractionMs = System.currentTimeMillis()
                             exoPlayer?.let { p ->
-                                if (p.isPlaying) p.pause() else p.play()
+                                if (p.playWhenReady && (p.isPlaying || p.playbackState == Player.STATE_BUFFERING)) {
+                                    p.pause()
+                                } else {
+                                    p.play()
+                                }
                             }
                         },
                         onSeekBy = { deltaMs ->
@@ -446,11 +449,18 @@ class PlayerActivity : ComponentActivity() {
                 uiState.update { it.copy(isPlaying = isPlaying) }
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                uiState.update { it.copy(playWhenReady = playWhenReady) }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val buffering = playbackState == Player.STATE_BUFFERING
                 durationMsState.longValue = player.duration.coerceAtLeast(0L)
                 uiState.update {
-                    it.copy(isBuffering = buffering)
+                    it.copy(
+                        isBuffering = buffering,
+                        playWhenReady = player.playWhenReady
+                    )
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     saveProgressNow(markWatchedIfNearEnd = true)
@@ -463,10 +473,6 @@ class PlayerActivity : ComponentActivity() {
 
             override fun onTracksChanged(tracks: Tracks) {
                 refreshTrackLists(tracks)
-            }
-
-            override fun onCues(cueGroup: CueGroup) {
-                subtitleViewRef?.setCues(cueGroup.cues)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -541,42 +547,54 @@ class PlayerActivity : ComponentActivity() {
         exoPlayer?.playWhenReady = wasPlaying
     }
 
-    private fun toggleOrientation() {
-        val nextLandscape = !uiState.value.isLandscape
-        requestedOrientation = if (nextLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-        }
-        uiState.update { it.copy(isLandscape = nextLandscape) }
-    }
-
     private fun startCurrentMedia() {
         reserveFallbackAttempted = false
         val ep = uiState.value.episodes.getOrNull(uiState.value.currentEpisodeIndex)
         val season = ep?.season ?: launchRequest.initialSeason
         val episode = ep?.episode ?: launchRequest.initialEpisode
-        val subtitleLine = if (season > 0 && episode > 0) {
-            "Сезон $season • Серия $episode"
-        } else ""
+        val epTitle = ep?.title?.trim().orEmpty()
+        val subtitleLine = when {
+            season > 0 && episode > 0 && epTitle.isNotBlank() -> "Сезон $season, Серия $episode «$epTitle»"
+            season > 0 && episode > 0 -> "Сезон $season, Серия $episode"
+            epTitle.isNotBlank() -> epTitle
+            else -> ""
+        }
+
+        val epContainer = ep?.containerFormat?.takeIf { it.isNotBlank() }
+            ?: ep?.fileName?.let { TorrServeClient.containerFormatFromFileName(it) }
+            ?: launchRequest.initialContainerFormat?.takeIf { it.isNotBlank() }
+            ?: ""
+        currentKnownContainer = epContainer
+        currentTorrentFileId = ep?.torrentFileIndex ?: launchRequest.initialTorrentFileIndex ?: 0
 
         uiState.update {
             it.copy(
                 subtitleLine = subtitleLine,
+                currentFileName = ep?.fileName.orEmpty(),
+                streamContainerFormat = epContainer,
+                codecBadge = "",
+                activeAudioLabel = "",
                 isBuffering = true,
-                errorMessage = null
+                errorMessage = null,
+                torrStageText = if (launchRequest.sourceType == DownloadSourceType.TORRENT.name) "Запуск TorrServe..." else ""
             )
         }
 
         lifecycleScope.launch {
-            val savedProgress = appContainer.libraryDao.getProgress(
-                WatchProgressEntity.buildId(
-                    launchRequest.movieId,
-                    launchRequest.sourceType,
-                    season,
-                    episode
+            val isTorrent = launchRequest.sourceType == DownloadSourceType.TORRENT.name
+            val initialHash = currentTorrentHash.orEmpty()
+            val savedProgress = if (isTorrent && initialHash.isNotBlank() && currentTorrentFileId > 0) {
+                appContainer.libraryDao.getTorrentFileProgress(initialHash, currentTorrentFileId)
+            } else {
+                appContainer.libraryDao.getProgress(
+                    WatchProgressEntity.buildId(
+                        launchRequest.movieId,
+                        launchRequest.sourceType,
+                        season,
+                        episode
+                    )
                 )
-            )
+            }
             val resumePos = savedProgress?.positionMs
                 ?.takeIf { it > 3000L && (savedProgress.durationMs <= 0L || it < savedProgress.durationMs * 0.95) }
                 ?: launchRequest.startPositionMs
@@ -591,29 +609,84 @@ class PlayerActivity : ComponentActivity() {
                 return@launch
             }
 
-            if (launchRequest.sourceType == DownloadSourceType.TORRENT.name) {
+            if (isTorrent) {
                 val magnet = launchRequest.initialTorrentLink ?: launchRequest.initialPlaybackKey
+                uiState.update { it.copy(torrStageText = "Запуск TorrServe...") }
                 val torrResult = appContainer.torrServeManager.ensureReady()
                 if (torrResult.isFailure) {
                     uiState.update {
-                        it.copy(isBuffering = false, errorMessage = torrResult.exceptionOrNull()?.message)
+                        it.copy(
+                            isBuffering = false,
+                            torrStageText = "",
+                            errorMessage = torrResult.exceptionOrNull()?.message
+                        )
                     }
                     return@launch
                 }
+                uiState.update { it.copy(torrStageText = "Получение метаданных...") }
                 val client = appContainer.torrServeClient
-                val hash = client.addTorrent(magnet, launchRequest.title, launchRequest.posterUrl.orEmpty())
+                val added = client.addTorrentWithStats(magnet, launchRequest.title, launchRequest.posterUrl.orEmpty())
                     .getOrElse { err ->
-                        uiState.update { it.copy(isBuffering = false, errorMessage = err.message) }
+                        uiState.update {
+                            it.copy(
+                                isBuffering = false,
+                                torrStageText = "",
+                                errorMessage = err.message
+                            )
+                        }
                         return@launch
                     }
-                currentTorrentHash = hash
-                val fileIdx = ep?.torrentFileIndex ?: launchRequest.initialTorrentFileIndex ?: run {
-                    val stat = client.getStreamStat(magnet).getOrNull()
-                    stat?.files?.maxByOrNull { it.length }?.id ?: 1
+                val resolvedHash = added.hash.ifBlank { initialHash }.lowercase(Locale.ROOT)
+                currentTorrentHash = resolvedHash
+
+                var targetFileId = ep?.torrentFileIndex ?: launchRequest.initialTorrentFileIndex ?: 0
+                var targetFileName = ep?.fileName.orEmpty()
+                val filesFromAdd = added.files
+                val matchedFromAdd = if (targetFileId > 0) {
+                    filesFromAdd.firstOrNull { it.id == targetFileId }
+                } else {
+                    filesFromAdd.firstOrNull()
                 }
-                val streamUrl = client.buildStreamPlayUrl(magnet, fileIdx)
-                startTorrBufferMonitor(hash, magnet)
-                playUrl(streamUrl, emptyMap(), emptyList(), resumePos)
+                if (matchedFromAdd != null) {
+                    targetFileId = matchedFromAdd.id
+                    if (targetFileName.isBlank()) targetFileName = matchedFromAdd.fileName
+                    currentFileSizeBytes = matchedFromAdd.length
+                } else if (targetFileId <= 0) {
+                    val stat = client.getStreamStat(resolvedHash.ifBlank { magnet }).getOrNull()
+                        ?: client.getStreamStat(magnet).getOrNull()
+                    val picked = stat?.files?.firstOrNull()
+                    if (picked != null) {
+                        targetFileId = picked.id
+                        targetFileName = picked.fileName
+                        currentFileSizeBytes = picked.length
+                    } else {
+                        targetFileId = 1
+                    }
+                }
+                currentTorrentFileId = targetFileId
+                val extContainer = TorrServeClient.containerFormatFromFileName(targetFileName)
+                    ?: currentKnownContainer
+                currentKnownContainer = extContainer
+                uiState.update {
+                    it.copy(
+                        currentFileName = targetFileName,
+                        streamContainerFormat = extContainer,
+                        torrStageText = "Подключение к пирам..."
+                    )
+                }
+
+                val torrentResumePos = if (resolvedHash.isNotBlank() && resolvedHash != initialHash) {
+                    appContainer.libraryDao.getTorrentFileProgress(resolvedHash, targetFileId)
+                        ?.positionMs
+                        ?.takeIf { it > 3000L }
+                        ?: resumePos
+                } else {
+                    resumePos
+                }
+
+                val streamUrl = client.buildStreamPlayUrl(resolvedHash.ifBlank { magnet }, targetFileId)
+                startTorrBufferMonitor(resolvedHash, magnet)
+                playUrl(streamUrl, emptyMap(), emptyList(), torrentResumePos)
                 return@launch
             }
 
@@ -688,8 +761,9 @@ class PlayerActivity : ComponentActivity() {
             .setSubtitleConfigurations(subConfigs)
             .build()
 
+        val detected = detectContainerFormat(url, null)
         uiState.update {
-            it.copy(streamContainerFormat = detectContainerFormat(url, null))
+            it.copy(streamContainerFormat = currentKnownContainer.ifBlank { detected })
         }
 
         val player = exoPlayer ?: return
@@ -801,13 +875,16 @@ class PlayerActivity : ComponentActivity() {
         val activeAudioFmt = selectedAudioFormat ?: fallbackAudioFormat
         val selectedAudioOpt = deduplicatedAudio.firstOrNull { it.isSelected } ?: deduplicatedAudio.firstOrNull()
 
+        currentVideoBitrateBps = activeVideo?.bitrate?.takeIf { it > 0 } ?: currentVideoBitrateBps
+        currentAudioBitrateBps = activeAudioFmt?.bitrate?.takeIf { it > 0 } ?: currentAudioBitrateBps
+
         val activeAudioDisplay = selectedAudioOpt?.label
             ?.takeIf { it.isNotBlank() }
             ?: formatLanguageName(activeAudioFmt?.language.orEmpty())
 
         val channelsLabel = formatChannelLayout(
             activeAudioFmt?.channelCount?.takeIf { it > 0 } ?: selectedAudioOpt?.channelCount ?: 0
-        ).ifBlank { "2.0" }
+        )
 
         uiState.update { cur ->
             val mergedQualities = if (qualities.isNotEmpty()) {
@@ -821,18 +898,20 @@ class PlayerActivity : ComponentActivity() {
             } else {
                 cur.videoResolution
             }
+            val detectedContainer = detectContainerFormat(currentStreamUrl.orEmpty(), activeVideo)
             cur.copy(
                 qualities = mergedQualities,
                 audioTracks = deduplicatedAudio,
                 subtitleTracks = subList,
                 codecBadge = heightBadge,
-                streamContainerFormat = detectContainerFormat(currentStreamUrl.orEmpty(), activeVideo),
+                streamContainerFormat = currentKnownContainer.ifBlank { detectedContainer },
                 videoCodec = formatVideoCodecLabel(activeVideo),
                 videoResolution = resolutionLabel,
                 videoDynamicRange = detectDynamicRange(activeVideo),
                 audioChannelsLabel = channelsLabel,
                 audioCodec = formatAudioCodecLabel(activeAudioFmt),
-                activeAudioLabel = activeAudioDisplay
+                activeAudioLabel = activeAudioDisplay,
+                torrBitrateText = formatBitrateText()
             )
         }
     }
@@ -923,15 +1002,17 @@ class PlayerActivity : ComponentActivity() {
 
     private fun startTorrBufferMonitor(hash: String, magnet: String) {
         torrCacheJob?.cancel()
-        if (hash.isBlank()) return
+        if (hash.isBlank() && magnet.isBlank()) return
+        val statQuery = hash.ifBlank { magnet }
         torrCacheJob = lifecycleScope.launch {
             while (isActive) {
-                val cache = appContainer.torrServeClient.getCacheState(hash).getOrNull()
-                val stat = if (magnet.isNotBlank()) {
-                    appContainer.torrServeClient.getStreamStat(magnet).getOrNull()
-                } else {
-                    null
-                }
+                val cache = if (hash.isNotBlank()) {
+                    appContainer.torrServeClient.getCacheState(hash).getOrNull()
+                } else null
+                val stat = appContainer.torrServeClient.getStreamStat(statQuery).getOrNull()
+                    ?: if (magnet.isNotBlank() && magnet != statQuery) {
+                        appContainer.torrServeClient.getStreamStat(magnet).getOrNull()
+                    } else null
                 if (cache != null || stat != null) {
                     val configuredLimitBytes = appContainer.currentSettings.torrBufferSizeMb.toLong() * 1024L * 1024L
                     val capacityBytes = cache?.capacityBytes?.takeIf { it > 0L } ?: configuredLimitBytes
@@ -943,8 +1024,27 @@ class PlayerActivity : ComponentActivity() {
                     } else 0
                     val activePeers = stat?.activePeers ?: 0
                     val totalPeers = stat?.totalPeers ?: 0
+                    val speedBytes = stat?.downloadSpeed ?: 0L
+                    val speedText = when {
+                        speedBytes >= 1024L * 1024L ->
+                            String.format(Locale.US, "%.1f МБ/с", speedBytes / (1024f * 1024f))
+                        speedBytes > 0L ->
+                            String.format(Locale.US, "%.0f КБ/с", speedBytes / 1024f)
+                        else -> ""
+                    }
+                    val stageText = when {
+                        uiState.value.isBuffering && activePeers == 0 -> "Поиск пиров"
+                        uiState.value.isBuffering -> "Буферизация"
+                        else -> "Кэш"
+                    }
                     uiState.update {
                         it.copy(
+                            torrStageText = stageText,
+                            torrBufferPercent = pct,
+                            torrActivePeers = activePeers,
+                            torrTotalPeers = totalPeers,
+                            torrSpeedText = speedText,
+                            torrBitrateText = formatBitrateText(),
                             torrBufferText = String.format(
                                 Locale.US,
                                 "Буфер: %d%% · %.1f / %.0f МБ · Пиры: %d/%d",
@@ -957,9 +1057,27 @@ class PlayerActivity : ComponentActivity() {
                         )
                     }
                 }
-                delay(2000L)
+                delay(1500L)
             }
         }
+    }
+
+    private fun formatBitrateText(): String {
+        val totalBps = currentVideoBitrateBps.toLong() + currentAudioBitrateBps.toLong()
+        if (totalBps > 0L) {
+            val mbps = totalBps / 1_000_000f
+            return if (mbps >= 1f) {
+                String.format(Locale.US, "%.1f Мбит/с", mbps)
+            } else {
+                String.format(Locale.US, "%d Кбит/с", totalBps / 1000L)
+            }
+        }
+        val durMs = durationMsState.longValue
+        if (currentFileSizeBytes > 0L && durMs > 10_000L) {
+            val avgMbps = (currentFileSizeBytes * 8f) / (durMs / 1000f) / 1_000_000f
+            return String.format(Locale.US, "%.1f Мбит/с", avgMbps)
+        }
+        return ""
     }
 
     private fun currentDisplaySupportsDolbyVision(): Boolean {
@@ -1098,8 +1216,10 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun applySubtitleStyle(scalePercent: Int, colorLabel: String, bgMode: String) {
-        val sv = subtitleViewRef ?: return
-        val fontSizeSp = 18f * (scalePercent.coerceIn(75, 200) / 100f)
+        val sv = playerViewRef?.subtitleView ?: return
+        val scaleFactor = scalePercent.coerceIn(75, 200) / 100f
+        val textSizeFraction = (SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * scaleFactor)
+            .coerceIn(0.03f, 0.14f)
         val textColor = when (colorLabel) {
             "Жёлтый" -> Color.rgb(255, 224, 102)
             "Голубой" -> Color.rgb(92, 225, 230)
@@ -1110,7 +1230,9 @@ class PlayerActivity : ComponentActivity() {
             "Чёрный" -> Color.BLACK
             else -> Color.argb(136, 0, 0, 0)
         }
-        sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
+        sv.setApplyEmbeddedStyles(false)
+        sv.setApplyEmbeddedFontSizes(false)
+        sv.setFractionalTextSize(textSizeFraction)
         sv.setStyle(
             CaptionStyleCompat(
                 textColor,
@@ -1205,6 +1327,9 @@ class PlayerActivity : ComponentActivity() {
         val ep = uiState.value.episodes.getOrNull(uiState.value.currentEpisodeIndex)
         val season = ep?.season ?: launchRequest.initialSeason
         val episode = ep?.episode ?: launchRequest.initialEpisode
+        val isTorrent = launchRequest.sourceType == DownloadSourceType.TORRENT.name
+        val tHash = currentTorrentHash.orEmpty().lowercase(Locale.ROOT)
+        val tFileId = ep?.torrentFileIndex ?: currentTorrentFileId
 
         lifecycleScope.launch {
             val dao = appContainer.libraryDao
@@ -1214,17 +1339,23 @@ class PlayerActivity : ComponentActivity() {
                     mediaType = launchRequest.mediaType,
                     title = launchRequest.title,
                     posterUrl = launchRequest.posterUrl,
+                    year = launchRequest.year,
                     watchedAt = System.currentTimeMillis()
                 )
             )
+            val progressId = if (isTorrent && tHash.isNotBlank() && tFileId > 0) {
+                WatchProgressEntity.buildTorrentId(tHash, tFileId)
+            } else {
+                WatchProgressEntity.buildId(
+                    launchRequest.movieId,
+                    launchRequest.sourceType,
+                    season,
+                    episode
+                )
+            }
             dao.upsertProgress(
                 WatchProgressEntity(
-                    id = WatchProgressEntity.buildId(
-                        launchRequest.movieId,
-                        launchRequest.sourceType,
-                        season,
-                        episode
-                    ),
+                    id = progressId,
                     movieId = launchRequest.movieId,
                     mediaType = launchRequest.mediaType,
                     sourceType = launchRequest.sourceType,
@@ -1232,18 +1363,34 @@ class PlayerActivity : ComponentActivity() {
                     episode = episode,
                     positionMs = pos,
                     durationMs = dur,
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = System.currentTimeMillis(),
+                    infoHash = if (isTorrent) tHash else "",
+                    fileId = if (isTorrent) tFileId else 0
                 )
             )
-            if (markWatchedIfNearEnd && season > 0 && episode > 0 && dur > 0L && pos >= (dur * 0.90)) {
-                dao.upsertEpisodeWatch(
-                    EpisodeWatchEntity(
-                        id = EpisodeWatchEntity.buildId(launchRequest.movieId, season, episode),
-                        movieId = launchRequest.movieId,
-                        season = season,
-                        episode = episode
+            val nearEnd = dur > 0L && pos >= (dur * 0.90)
+            if (markWatchedIfNearEnd && nearEnd) {
+                if (isTorrent && tHash.isNotBlank() && tFileId > 0) {
+                    dao.upsertEpisodeWatch(
+                        EpisodeWatchEntity(
+                            id = EpisodeWatchEntity.buildTorrentId(tHash, tFileId),
+                            movieId = launchRequest.movieId,
+                            season = season,
+                            episode = episode,
+                            infoHash = tHash,
+                            fileId = tFileId
+                        )
                     )
-                )
+                } else if (season > 0 && episode > 0) {
+                    dao.upsertEpisodeWatch(
+                        EpisodeWatchEntity(
+                            id = EpisodeWatchEntity.buildId(launchRequest.movieId, season, episode),
+                            movieId = launchRequest.movieId,
+                            season = season,
+                            episode = episode
+                        )
+                    )
+                }
             }
         }
     }
@@ -1261,7 +1408,7 @@ class PlayerActivity : ComponentActivity() {
         adSkipJob?.cancel()
         torrCacheJob?.cancel()
         val hashToClean = currentTorrentHash
-        if (!hashToClean.isNullOrBlank()) {
+        if (!hashToClean.isNullOrBlank() && !isChangingConfigurations) {
             val client = appContainer.torrServeClient
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 client.cleanupPlaybackSession(hashToClean)
@@ -1290,31 +1437,33 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun detectContainerFormat(url: String, videoFormat: Format?): String {
-        val containerMime = videoFormat?.containerMimeType.orEmpty().lowercase()
+        val containerMime = videoFormat?.containerMimeType.orEmpty().lowercase(Locale.ROOT)
         if (containerMime.contains("matroska")) return "MKV"
         if (containerMime.contains("mp4")) return "MP4"
+        if (containerMime.contains("webm")) return "WEBM"
+        if (containerMime.contains("avi") || containerMime.contains("msvideo")) return "AVI"
+        if (containerMime.contains("quicktime")) return "MOV"
+        if (containerMime.contains("mp2t")) return "TS"
         if (containerMime.contains("mpegurl")) return "HLS"
         if (containerMime.contains("dash")) return "DASH"
 
-        val cleanUrl = url.substringBefore('?').lowercase()
+        val cleanUrl = url.substringBefore('?').lowercase(Locale.ROOT)
+        TorrServeClient.containerFormatFromFileName(cleanUrl)?.let { return it }
         return when {
             cleanUrl.endsWith(".m3u8") -> "HLS"
             cleanUrl.endsWith(".mpd") -> "DASH"
-            cleanUrl.endsWith(".mkv") -> "MKV"
-            cleanUrl.endsWith(".mp4") || cleanUrl.endsWith(".m4v") -> "MP4"
-            launchRequest.sourceType == DownloadSourceType.TORRENT.name -> "MKV"
             else -> when (runCatching { Util.inferContentType(Uri.parse(url)) }.getOrNull()) {
                 C.CONTENT_TYPE_DASH -> "DASH"
                 C.CONTENT_TYPE_HLS -> "HLS"
-                else -> "MP4"
+                else -> ""
             }
         }
     }
 
     private fun detectDynamicRange(videoFormat: Format?): String {
-        if (videoFormat == null) return "SDR"
-        val mime = videoFormat.sampleMimeType.orEmpty().lowercase()
-        val codecs = videoFormat.codecs.orEmpty().lowercase()
+        if (videoFormat == null) return ""
+        val mime = videoFormat.sampleMimeType.orEmpty().lowercase(Locale.ROOT)
+        val codecs = videoFormat.codecs.orEmpty().lowercase(Locale.ROOT)
         if (mime == MimeTypes.VIDEO_DOLBY_VISION ||
             codecs.startsWith("dvhe") ||
             codecs.startsWith("dvav") ||
@@ -1331,8 +1480,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun formatVideoCodecLabel(videoFormat: Format?): String {
-        if (videoFormat == null) return "—"
-        val mime = videoFormat.sampleMimeType.orEmpty().lowercase()
+        if (videoFormat == null) return ""
+        val mime = videoFormat.sampleMimeType.orEmpty().lowercase(Locale.ROOT)
         return when (mime) {
             MimeTypes.VIDEO_DOLBY_VISION -> "Dolby Vision"
             MimeTypes.VIDEO_H265 -> "HEVC (H.265)"
@@ -1344,8 +1493,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun formatAudioCodecLabel(audioFormat: Format?): String {
-        if (audioFormat == null) return "—"
-        val mime = audioFormat.sampleMimeType.orEmpty().lowercase()
+        if (audioFormat == null) return ""
+        val mime = audioFormat.sampleMimeType.orEmpty().lowercase(Locale.ROOT)
         return when (mime) {
             MimeTypes.AUDIO_E_AC3_JOC -> "E-AC3 JOC (Atmos)"
             MimeTypes.AUDIO_E_AC3 -> "E-AC3 (Dolby Digital+)"

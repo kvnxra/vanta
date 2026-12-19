@@ -1,8 +1,10 @@
 package org.openstream.player.data.local
 
 import androidx.compose.runtime.Immutable
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import java.util.Locale
 
 @Immutable
 @Entity(tableName = "favorite_folders")
@@ -52,11 +54,16 @@ data class WatchProgressEntity(
     val episode: Int = 0,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "''") val infoHash: String = "",
+    @ColumnInfo(defaultValue = "0") val fileId: Int = 0
 ) {
     companion object {
         fun buildId(movieId: String, sourceType: String, season: Int, episode: Int): String =
             "$movieId|$sourceType|$season|$episode"
+
+        fun buildTorrentId(infoHash: String, fileId: Int): String =
+            "torrent|${infoHash.trim().lowercase(Locale.ROOT)}|$fileId"
     }
 }
 
@@ -67,10 +74,15 @@ data class EpisodeWatchEntity(
     val movieId: String,
     val season: Int,
     val episode: Int,
-    val watchedAt: Long = System.currentTimeMillis()
+    val watchedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "''") val infoHash: String = "",
+    @ColumnInfo(defaultValue = "0") val fileId: Int = 0
 ) {
     companion object {
         fun buildId(movieId: String, season: Int, episode: Int): String = "$movieId|$season|$episode"
+
+        fun buildTorrentId(infoHash: String, fileId: Int): String =
+            "torrent|${infoHash.trim().lowercase(Locale.ROOT)}|$fileId"
     }
 }
 

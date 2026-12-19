@@ -31,13 +31,13 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Theaters
 import androidx.compose.material.icons.outlined.Tune
@@ -53,7 +53,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
@@ -79,12 +78,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import org.openstream.player.core.designsystem.CinematicMotion
 import org.openstream.player.core.designsystem.LocalOpenStreamColors
 import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
@@ -101,13 +102,9 @@ import org.openstream.player.ui.components.CinematicStatePanel
 import org.openstream.player.ui.components.MediaImage
 import org.openstream.player.ui.components.PosterCard
 import org.openstream.player.ui.components.SourcePickerSheet
-import org.openstream.player.ui.components.TorrentFilterState
 import org.openstream.player.ui.components.episodeListItems
-import org.openstream.player.ui.components.rememberFilteredTorrentsState
-import org.openstream.player.ui.components.rememberPreparedTorrents
 import org.openstream.player.ui.components.safeStartActivity
 import org.openstream.player.ui.components.sourceSelectorItems
-import org.openstream.player.ui.components.torrentListItems
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -117,10 +114,12 @@ fun MovieDetailScreen(
     onBack: () -> Unit,
     onOpenPerson: (String) -> Unit,
     onOpenMovie: (movieId: String, mediaType: String) -> Unit,
+    onOpenTorrents: () -> Unit,
     onOpenSourceInspector: (movieId: String, mediaType: String, title: String?) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val semanticColors = LocalOpenStreamColors.current
     val shapeTokens = LocalOpenStreamShapeTokens.current
     val spacing = LocalOpenStreamSpacing.current
@@ -134,13 +133,6 @@ fun MovieDetailScreen(
 
     val isSeries = state.sources.isSeries || state.sources.seasons.isNotEmpty()
     var selectedTab by remember(isSeries) { mutableIntStateOf(0) }
-    var torrentFilterState by remember { mutableStateOf(TorrentFilterState()) }
-    val preparedTorrents = rememberPreparedTorrents(state.torrents)
-    val filteredTorrentsState = rememberFilteredTorrentsState(
-        prepared = preparedTorrents,
-        hideScreenOnly = state.hideScreenOnly,
-        filterState = torrentFilterState
-    )
 
     val groupedRootVoices = remember(state.sources.voices) {
         StreamVoiceGrouping.groupVoices(state.sources.voices).toList()
@@ -160,42 +152,45 @@ fun MovieDetailScreen(
         }.toList()
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.effects.collect { effect ->
-            when (effect) {
-                is MovieDetailEffect.OpenPerson -> onOpenPerson(effect.personId)
-                is MovieDetailEffect.OpenMovie -> onOpenMovie(effect.movieId, effect.mediaType)
-                is MovieDetailEffect.OpenTrailer -> {
-                    val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:${effect.youtubeKey}"))
-                    val webIntent = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://www.youtube.com/watch?v=${effect.youtubeKey}")
-                    )
-                    if (!runCatching { context.startActivity(appIntent); true }.getOrDefault(false)) {
-                        context.safeStartActivity(webIntent, "Не найдено приложение для открытия трейлера")
-                    }
-                }
-                is MovieDetailEffect.LaunchInternalPlayer -> {
-                    context.safeStartActivity(
-                        PlayerActivity.createIntent(context, effect.request),
-                        "Не удалось открыть плеер"
-                    )
-                }
-                is MovieDetailEffect.LaunchExternalPlayer -> {
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(Uri.parse(effect.url), "video/*")
-                        putExtra("title", effect.title)
-                        if (effect.headers.isNotEmpty()) {
-                            putExtra("headers", effect.headers.flatMap { listOf(it.key, it.value) }.toTypedArray())
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.effects.collect { effect ->
+                when (effect) {
+                    is MovieDetailEffect.OpenPerson -> onOpenPerson(effect.personId)
+                    is MovieDetailEffect.OpenMovie -> onOpenMovie(effect.movieId, effect.mediaType)
+                    is MovieDetailEffect.OpenTrailer -> {
+                        val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:${effect.youtubeKey}"))
+                        val webIntent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://www.youtube.com/watch?v=${effect.youtubeKey}")
+                        )
+                        if (!runCatching { context.startActivity(appIntent); true }.getOrDefault(false)) {
+                            context.safeStartActivity(webIntent, "Не найдено приложение для открытия трейлера")
                         }
                     }
-                    context.safeStartActivity(
-                        Intent.createChooser(intent, "Открыть в плеере"),
-                        "Внешний видеоплеер не найден"
-                    )
-                }
-                is MovieDetailEffect.Toast -> {
-                    Toast.makeText(context, effect.message, Toast.LENGTH_SHORT).show()
+                    is MovieDetailEffect.LaunchInternalPlayer -> {
+                        context.safeStartActivity(
+                            PlayerActivity.createIntent(context, effect.request),
+                            "Не удалось открыть плеер"
+                        )
+                    }
+                    is MovieDetailEffect.LaunchExternalPlayer -> {
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(Uri.parse(effect.url), "video/*")
+                            putExtra("title", effect.title)
+                            if (effect.headers.isNotEmpty()) {
+                                putExtra("headers", effect.headers.flatMap { listOf(it.key, it.value) }.toTypedArray())
+                            }
+                        }
+                        context.safeStartActivity(
+                            Intent.createChooser(intent, "Открыть в плеере"),
+                            "Внешний видеоплеер не найден"
+                        )
+                    }
+                    is MovieDetailEffect.Toast -> {
+                        Toast.makeText(context, effect.message, Toast.LENGTH_SHORT).show()
+                    }
+                    is MovieDetailEffect.OpenTorrentFiles -> Unit
                 }
             }
         }
@@ -236,13 +231,6 @@ fun MovieDetailScreen(
                             imageVector = Icons.Outlined.Tune,
                             contentDescription = "Инспектор источников",
                             tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    IconButton(onClick = { showFolderDialog = true }) {
-                        Icon(
-                            imageVector = if (state.isFavorite) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
-                            contentDescription = "В коллекцию",
-                            tint = if (state.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -289,22 +277,16 @@ fun MovieDetailScreen(
                     state.sources.seasons.sumOf { it.episodes.size }
                 }
                 val hideRootVoicesTab = isSeries && state.sources.voices.isEmpty() && hasEpisodeVoices
-                val tabs = remember(isSeries, totalEpisodes, hideRootVoicesTab, state.sources.voices.size, state.torrents.size) {
+                val tabs = remember(isSeries, totalEpisodes, hideRootVoicesTab, state.sources.voices.size) {
                     buildList {
-                        if (isSeries) add("Серии ($totalEpisodes)")
-                        if (!hideRootVoicesTab) add("Озвучки (${state.sources.voices.size})")
-                        add("Торренты (${state.torrents.size})")
+                        if (isSeries && totalEpisodes > 0) add("Серии ($totalEpisodes)")
+                        if (!hideRootVoicesTab && state.sources.voices.isNotEmpty()) add("Озвучки (${state.sources.voices.size})")
                     }.toList()
                 }
-                val safeTabIdx = selectedTab.coerceIn(0, tabs.lastIndex)
-                val currentLabel = tabs[safeTabIdx]
+                val safeTabIdx = if (tabs.isEmpty()) 0 else selectedTab.coerceIn(0, tabs.lastIndex)
+                val currentLabel = tabs.getOrNull(safeTabIdx)
                 val similarCardWidth = if (layoutMetrics.isCompact) 136.dp else 152.dp
-
-                LaunchedEffect(currentLabel) {
-                    if (currentLabel.startsWith("Торренты")) {
-                        viewModel.onTorrentsTabOpened()
-                    }
-                }
+                val hasTorrentResume = !state.lastTorrentKey.isNullOrBlank()
 
                 LazyColumn(
                     modifier = Modifier
@@ -328,11 +310,31 @@ fun MovieDetailScreen(
                                 movie = movie,
                                 isWide = layoutMetrics.isMediumOrWider,
                                 hasAnyPlayableSource = hasAnyPlayableSource,
+                                torrentsCount = state.torrents.size,
+                                hasTorrentResume = hasTorrentResume,
+                                lastTorrentResumeLabel = state.lastTorrentResumeLabel,
                                 isFavorite = state.isFavorite,
                                 onPlay = viewModel::openMovieSourcePicker,
+                                onOpenTorrents = onOpenTorrents,
                                 onTrailer = viewModel::openTrailer,
-                                onDownload = viewModel::downloadPrimaryOffline,
-                                onOpenFolders = { showFolderDialog = true }
+                                onOpenFolders = { showFolderDialog = true },
+                                onShare = {
+                                    val shareText = buildString {
+                                        append(movie.title)
+                                        movie.year?.takeIf { it > 0 }?.let { append(" ($it)") }
+                                        movie.imdbId?.takeIf { it.isNotBlank() }?.let {
+                                            append("\nhttps://www.imdb.com/title/$it/")
+                                        }
+                                    }
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, shareText)
+                                    }
+                                    context.safeStartActivity(
+                                        Intent.createChooser(shareIntent, "Поделиться"),
+                                        "Не удалось открыть меню отправки"
+                                    )
+                                }
                             )
                         }
                     }
@@ -393,89 +395,70 @@ fun MovieDetailScreen(
                         }
                     }
 
-                    // Sources / Episodes / Torrents Tabs
-                    item(key = "detail_tabs", contentType = "tabs") {
-                        AdaptiveContentContainer(
-                            modifier = Modifier.padding(bottom = spacing.md)
-                        ) {
-                            PrimaryScrollableTabRow(
-                                selectedTabIndex = safeTabIdx,
-                                containerColor = MaterialTheme.colorScheme.background,
-                                edgePadding = layoutMetrics.horizontalPadding
-                            ) {
-                                tabs.forEachIndexed { idx, title ->
-                                    Tab(
-                                        selected = safeTabIdx == idx,
-                                        onClick = { selectedTab = idx },
-                                        text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                    )
+                    // Sources / Episodes Tabs (torrents moved to TorrentsScreen)
+                    if (tabs.isNotEmpty() && currentLabel != null) {
+                        if (tabs.size > 1) {
+                            item(key = "detail_tabs", contentType = "tabs") {
+                                AdaptiveContentContainer(
+                                    modifier = Modifier.padding(bottom = spacing.md)
+                                ) {
+                                    PrimaryScrollableTabRow(
+                                        selectedTabIndex = safeTabIdx,
+                                        containerColor = MaterialTheme.colorScheme.background,
+                                        edgePadding = layoutMetrics.horizontalPadding
+                                    ) {
+                                        tabs.forEachIndexed { idx, title ->
+                                            Tab(
+                                                selected = safeTabIdx == idx,
+                                                onClick = { selectedTab = idx },
+                                                text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    val tabItemModifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = layoutMetrics.horizontalPadding)
+                        val tabItemModifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = layoutMetrics.horizontalPadding)
 
-                    when {
-                        currentLabel.startsWith("Серии") -> {
-                            episodeListItems(
-                                seasons = state.sources.seasons,
-                                selectedSeason = state.selectedSeason,
-                                watchedKeys = state.watchedEpisodeKeys,
-                                episodeProgressRatios = state.episodeProgressRatios,
-                                onSelectSeason = viewModel::selectSeason,
-                                onPlayEpisode = viewModel::openEpisodeSourcePicker,
-                                onContinueEpisode = viewModel::continueEpisode,
-                                onDownloadEpisode = viewModel::downloadEpisode,
-                                itemModifier = tabItemModifier
-                            )
-                        }
-                        currentLabel.startsWith("Озвучки") -> {
-                            sourceSelectorItems(
-                                groupedVoices = groupedRootVoices,
-                                providers = voiceProviders,
-                                filteredVoices = filteredRootVoices,
-                                selectedProvider = selectedVoiceProvider,
-                                localQuality = localVoiceQuality,
-                                hasTorrents = state.torrents.isNotEmpty(),
-                                errorNotice = state.streamErrorNotice,
-                                lastPlayedVoiceKey = state.lastRootVoiceKey,
-                                onSelectQuality = { q ->
-                                    localVoiceQuality = q
-                                    viewModel.selectPreferredQuality(if (q == "Все") "" else q)
-                                },
-                                onSelectProvider = { selectedVoiceProvider = it },
-                                onPlayVoice = { voice -> viewModel.playVoice(voice) },
-                                onDownloadVoice = { voice -> viewModel.downloadVoice(voice) },
-                                onRetryWithNewSessionId = viewModel::retryWithNewDeviceId,
-                                onSwitchToTorrents = {
-                                    val torrIdx = tabs.indexOfFirst { it.startsWith("Торренты") }
-                                    if (torrIdx >= 0) selectedTab = torrIdx
-                                },
-                                itemModifier = tabItemModifier
-                            )
-                        }
-                        else -> {
-                            torrentListItems(
-                                prepared = preparedTorrents,
-                                filteredState = filteredTorrentsState,
-                                hideScreenOnly = state.hideScreenOnly,
-                                filterState = torrentFilterState,
-                                onFilterStateChange = { torrentFilterState = it },
-                                onToggleHideScreenOnly = viewModel::toggleHideScreenOnly,
-                                onPlayTorrent = viewModel::playTorrent,
-                                onDownloadTorrent = viewModel::downloadTorrent,
-                                searchQuery = state.torrentSearchQuery,
-                                onSearchQueryChange = viewModel::onTorrentSearchQueryChange,
-                                onSearchSubmit = { q -> viewModel.searchTorrents(q) },
-                                isSearching = state.isSearchingTorrents,
-                                launchedTorrentKeys = state.launchedTorrentKeys,
-                                lastTorrentKey = state.lastTorrentKey,
-                                torrServerWarning = state.torrServerWarning,
-                                itemModifier = tabItemModifier
-                            )
+                        when {
+                            currentLabel.startsWith("Серии") -> {
+                                episodeListItems(
+                                    seasons = state.sources.seasons,
+                                    selectedSeason = state.selectedSeason,
+                                    watchedKeys = state.watchedEpisodeKeys,
+                                    episodeProgressRatios = state.episodeProgressRatios,
+                                    onSelectSeason = viewModel::selectSeason,
+                                    onPlayEpisode = viewModel::openEpisodeSourcePicker,
+                                    onContinueEpisode = viewModel::continueEpisode,
+                                    onDownloadEpisode = viewModel::downloadEpisode,
+                                    itemModifier = tabItemModifier
+                                )
+                            }
+                            currentLabel.startsWith("Озвучки") -> {
+                                sourceSelectorItems(
+                                    groupedVoices = groupedRootVoices,
+                                    providers = voiceProviders,
+                                    filteredVoices = filteredRootVoices,
+                                    selectedProvider = selectedVoiceProvider,
+                                    localQuality = localVoiceQuality,
+                                    hasTorrents = state.torrents.isNotEmpty(),
+                                    errorNotice = state.streamErrorNotice,
+                                    lastPlayedVoiceKey = state.lastRootVoiceKey,
+                                    onSelectQuality = { q ->
+                                        localVoiceQuality = q
+                                        viewModel.selectPreferredQuality(if (q == "Все") "" else q)
+                                    },
+                                    onSelectProvider = { selectedVoiceProvider = it },
+                                    onPlayVoice = { voice -> viewModel.playVoice(voice) },
+                                    onDownloadVoice = { voice -> viewModel.downloadVoice(voice) },
+                                    onRetryWithNewSessionId = viewModel::retryWithNewDeviceId,
+                                    onSwitchToTorrents = onOpenTorrents,
+                                    itemModifier = tabItemModifier
+                                )
+                            }
                         }
                     }
 
@@ -617,13 +600,6 @@ fun MovieDetailScreen(
     }
 
     state.activeSourcePicker?.let { picker ->
-        val hasEpVoices = state.sources.seasons.any { s -> s.episodes.any { it.voices.isNotEmpty() } }
-        val hideRoot = isSeries && state.sources.voices.isEmpty() && hasEpVoices
-        val pickerTabLabels = buildList {
-            if (isSeries) add("Серии")
-            if (!hideRoot) add("Озвучки")
-            add("Торренты")
-        }
         SourcePickerSheet(
             headerTitle = picker.headerTitle,
             subtitle = picker.subtitle,
@@ -636,10 +612,7 @@ fun MovieDetailScreen(
             onPlayVoice = { voice, quality -> viewModel.playVoice(voice, quality) },
             onDownloadVoice = { voice, quality -> viewModel.downloadVoice(voice, quality) },
             onRetryWithNewSessionId = viewModel::retryWithNewDeviceId,
-            onSwitchToTorrents = {
-                val torrIdx = pickerTabLabels.indexOfLast { it == "Торренты" }
-                if (torrIdx >= 0) selectedTab = torrIdx
-            },
+            onSwitchToTorrents = onOpenTorrents,
             onDismiss = viewModel::dismissSourcePicker
         )
     }
@@ -651,11 +624,15 @@ private fun DetailHeroSection(
     movie: MovieDetails,
     isWide: Boolean,
     hasAnyPlayableSource: Boolean,
+    torrentsCount: Int,
+    hasTorrentResume: Boolean,
+    lastTorrentResumeLabel: String?,
     isFavorite: Boolean,
     onPlay: () -> Unit,
+    onOpenTorrents: () -> Unit,
     onTrailer: () -> Unit,
-    onDownload: () -> Unit,
-    onOpenFolders: () -> Unit
+    onOpenFolders: () -> Unit,
+    onShare: () -> Unit
 ) {
     val semanticColors = LocalOpenStreamColors.current
     val shapeTokens = LocalOpenStreamShapeTokens.current
@@ -799,65 +776,133 @@ private fun DetailHeroSection(
                     )
                 }
 
-                // Prominent primary action + clean secondary actions
+                // Two primary actions + compact icon row
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (hasAnyPlayableSource) {
-                        Button(
-                            onClick = onPlay,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasAnyPlayableSource) {
+                            Button(
+                                onClick = onPlay,
+                                shape = shapeTokens.control,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Смотреть",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        FilledTonalButton(
+                            onClick = onOpenTorrents,
                             shape = shapeTokens.control,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .then(if (isWide) Modifier else Modifier.fillMaxWidth())
+                                .weight(1f)
                                 .heightIn(min = 52.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.PlayArrow,
+                                imageVector = Icons.Outlined.CloudDownload,
                                 contentDescription = null,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(18.dp)
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Смотреть",
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                            Spacer(Modifier.width(6.dp))
+                            Column(horizontalAlignment = Alignment.Start) {
+                                val title = when {
+                                    hasTorrentResume -> "Продолжить торрент"
+                                    torrentsCount > 0 -> "Торренты ($torrentsCount)"
+                                    else -> "Торренты"
+                                }
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (hasTorrentResume && !lastTorrentResumeLabel.isNullOrBlank()) {
+                                    Text(
+                                        text = lastTorrentResumeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    FlowRow(
+                    Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!movie.trailerKey.isNullOrBlank()) {
-                            FilledTonalButton(
-                                onClick = onTrailer,
-                                shape = shapeTokens.control,
-                                modifier = Modifier.heightIn(min = 48.dp)
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
-                                Icon(Icons.Outlined.Theaters, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Трейлер")
+                                IconButton(
+                                    onClick = onTrailer,
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Theaters,
+                                        contentDescription = "Трейлер",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
-                        OutlinedButton(
-                            onClick = onDownload,
-                            shape = shapeTokens.control,
-                            modifier = Modifier.heightIn(min = 48.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Скачать")
+                            IconButton(
+                                onClick = onOpenFolders,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isFavorite) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    contentDescription = if (isFavorite) "В избранном" else "В избранное",
+                                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
-                        OutlinedButton(
-                            onClick = onOpenFolders,
-                            shape = shapeTokens.control,
-                            modifier = Modifier.heightIn(min = 48.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
-                            Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isFavorite) "В коллекции" else "В коллекцию")
+                            IconButton(
+                                onClick = onShare,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Share,
+                                    contentDescription = "Поделиться",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }

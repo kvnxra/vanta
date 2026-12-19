@@ -19,7 +19,18 @@ data class TorrFileStat(
     val length: Long
 ) {
     val fileName: String get() = path.substringAfterLast('/').substringAfterLast('\\')
+    val extension: String get() = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
 }
+
+data class TorrentAddResult(
+    val hash: String,
+    val files: List<TorrFileStat> = emptyList()
+)
+
+data class ParsedEpisodeInfo(
+    val seasonNumber: Int?,
+    val episodeNumber: Int?
+)
 
 data class TorrentStat(
     val hash: String,
@@ -63,11 +74,11 @@ class TorrServeClient(
         }.getOrDefault(false)
     }
 
-    suspend fun addTorrent(
+    suspend fun addTorrentWithStats(
         link: String,
         title: String = "",
         poster: String = ""
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<TorrentAddResult> = withContext(Dispatchers.IO) {
         runCatching {
             val json = JSONObject().apply {
                 put("action", "add")
@@ -86,12 +97,23 @@ class TorrServeClient(
                 if (!resp.isSuccessful) error("TorrServer /torrents HTTP ${resp.code}")
                 val raw = resp.body?.string().orEmpty()
                 val obj = runCatching { JSONObject(raw) }.getOrNull()
-                obj?.optString("hash")?.takeIf { it.isNotBlank() }
+                val hash = obj?.optString("hash")?.takeIf { it.isNotBlank() }
                     ?: extractInfoHashFromMagnet(link)
                     ?: ""
+                val files = obj?.let(::parseFileStats).orEmpty()
+                TorrentAddResult(
+                    hash = hash,
+                    files = filterAndSortVideoFiles(files)
+                )
             }
         }
     }
+
+    suspend fun addTorrent(
+        link: String,
+        title: String = "",
+        poster: String = ""
+    ): Result<String> = addTorrentWithStats(link, title, poster).map { it.hash }
 
     suspend fun removeTorrent(hash: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -120,26 +142,12 @@ class TorrServeClient(
                 if (!resp.isSuccessful) error("TorrServer /stream?stat HTTP ${resp.code}")
                 val raw = resp.body?.string().orEmpty()
                 val obj = JSONObject(raw)
-                val filesArr = obj.optJSONArray("file_stats")
-                val files = buildList {
-                    if (filesArr != null) {
-                        for (i in 0 until filesArr.length()) {
-                            val fo = filesArr.optJSONObject(i) ?: continue
-                            add(
-                                TorrFileStat(
-                                    id = fo.optInt("id", i + 1),
-                                    path = fo.optString("path"),
-                                    length = fo.optLong("length", 0L)
-                                )
-                            )
-                        }
-                    }
-                }
+                val files = parseFileStats(obj)
                 TorrentStat(
                     hash = obj.optString("hash"),
                     title = obj.optString("title"),
                     torrentSize = obj.optLong("torrent_size", 0L),
-                    files = withoutBluRayClips(files),
+                    files = filterAndSortVideoFiles(files),
                     activePeers = obj.optInt("active_peers", 0),
                     totalPeers = obj.optInt("total_peers", 0),
                     preloadedBytes = obj.optLong("preloaded_bytes", 0L),
@@ -238,27 +246,7 @@ class TorrServeClient(
         removeTorrent(hash)
     }
 
-    fun withoutBluRayClips(files: List<TorrFileStat>): List<TorrFileStat> {
-        val videoFiles = files.filter { stat ->
-            val ext = stat.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            ext in VIDEO_EXTENSIONS && !stat.path.contains("/extras/", ignoreCase = true)
-        }
-        if (videoFiles.isEmpty()) return files
-
-        val hasMainFeature = videoFiles.any { it.length >= 150L * 1024L * 1024L }
-        val filtered = videoFiles.filter { stat ->
-            val isBdmvStream = stat.path.contains("BDMV/STREAM", ignoreCase = true) ||
-                stat.fileName.endsWith(".m2ts", ignoreCase = true)
-            if (isBdmvStream && hasMainFeature) {
-                stat.length >= 60L * 1024L * 1024L
-            } else if (hasMainFeature) {
-                stat.length >= 15L * 1024L * 1024L
-            } else {
-                stat.length >= 1L * 1024L * 1024L
-            }
-        }
-        return filtered.ifEmpty { videoFiles }
-    }
+    fun withoutBluRayClips(files: List<TorrFileStat>): List<TorrFileStat> = filterVideoFiles(files)
 
     fun pieceRangeForFile(
         files: List<TorrFileStat>,
@@ -297,9 +285,150 @@ class TorrServeClient(
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val BTIH_REGEX = Regex("xt=urn:btih:([A-Fa-f0-9]{40}|[A-Za-z2-7]{32})")
-        private val VIDEO_EXTENSIONS = setOf(
-            "mkv", "mp4", "avi", "ts", "m2ts", "mov", "webm", "wmv", "flv", "mpg", "mpeg", "m4v"
+        val VIDEO_EXTENSIONS = setOf(
+            "mkv", "mp4", "avi", "mov", "m2ts", "ts", "webm"
         )
+        private val SAMPLE_REGEX = Regex("(?i)(?:^|[._\\s\\-\\[\\(])sample(?:$|[._\\s\\-\\]\\)])")
+        private val EXTRAS_PATH_SEGMENTS = listOf("/extras/", "/extra/", "/featurettes/", "/trailers/", "/bonus/", "/sample/")
+        private val SEASON_EPISODE_SXXEXX = Regex("(?i)(?:^|[^a-z0-9])S(\\d{1,2})[\\s._-]*E(\\d{1,3})(?!\\d)")
+        private val SEASON_EPISODE_XXXY = Regex("(?i)(?<!\\d)(\\d{1,2})[xх](\\d{1,3})(?!\\d)")
+        private val FOLDER_SEASON_REGEX = Regex("(?i)(?:season|сезон)[\\s._-]*(\\d{1,2})(?!\\d)")
+        private val SHORT_FOLDER_SEASON_REGEX = Regex("(?i)^s(\\d{1,2})$")
+        private val EXPLICIT_EPISODE_REGEX = Regex("(?i)(?:episode|ep|серия|сер)[\\s._-]*(\\d{1,3})(?!\\d)")
+        private val NOISE_TOKEN_REGEX = Regex(
+            "(?i)(?:\\b(?:2160|1440|1080|720|576|480|360)[pi]?\\b|\\b(?:x264|x265|h\\.?264|h\\.?265|hevc|avc|av1|vp9|10bit|8bit|hdr10\\+?|hdr|sdr|dv|web-?dl|webrip|bdrip|brrip|bluray|remux|aac|ac3|eac3|dts|flac|mp3|ddp?\\d\\.\\d|\\d\\.\\d)\\b|\\b(?:19|20)\\d{2}\\b)"
+        )
+        private val STANDALONE_NUMBER_REGEX = Regex("(?:^|[\\s._\\-\\[\\(])(\\d{1,3})(?:$|[\\s._\\-\\]\\)])")
+        private const val MAIN_FEATURE_MIN_BYTES = 150L * 1024L * 1024L
+        private const val BDMV_CLIP_MIN_BYTES = 60L * 1024L * 1024L
+        private const val REGULAR_EXTRA_MIN_BYTES = 15L * 1024L * 1024L
+        private const val SMALL_FILE_MIN_BYTES = 1L * 1024L * 1024L
+
+        fun parseFileStats(obj: JSONObject): List<TorrFileStat> {
+            val filesArr = obj.optJSONArray("file_stats") ?: return emptyList()
+            return buildList {
+                for (i in 0 until filesArr.length()) {
+                    val fo = filesArr.optJSONObject(i) ?: continue
+                    val path = fo.optString("path")
+                    if (path.isBlank()) continue
+                    add(
+                        TorrFileStat(
+                            id = fo.optInt("id", i + 1),
+                            path = path,
+                            length = fo.optLong("length", 0L)
+                        )
+                    )
+                }
+            }
+        }
+
+        fun filterVideoFiles(files: List<TorrFileStat>): List<TorrFileStat> {
+            val videoFiles = files.filter { stat -> stat.extension in VIDEO_EXTENSIONS }
+            if (videoFiles.isEmpty()) return emptyList()
+
+            val nonSampleOrExtras = videoFiles.filterNot { isSampleOrExtra(it) }
+            val candidates = nonSampleOrExtras.ifEmpty { videoFiles }
+
+            val hasMainFeature = candidates.any { it.length >= MAIN_FEATURE_MIN_BYTES }
+            if (!hasMainFeature) {
+                val filteredSmall = candidates.filter { it.length == 0L || it.length >= SMALL_FILE_MIN_BYTES }
+                return filteredSmall.ifEmpty { candidates }
+            }
+
+            val mainFiltered = candidates.filter { stat ->
+                if (stat.length == 0L) return@filter true
+                val normalizedPath = stat.path.replace('\\', '/')
+                val isBdmvStream = normalizedPath.contains("BDMV/STREAM", ignoreCase = true) ||
+                    stat.extension == "m2ts"
+                if (isBdmvStream) {
+                    stat.length >= BDMV_CLIP_MIN_BYTES
+                } else {
+                    stat.length >= REGULAR_EXTRA_MIN_BYTES
+                }
+            }
+            return mainFiltered.ifEmpty { candidates }
+        }
+
+        private fun isSampleOrExtra(stat: TorrFileStat): Boolean {
+            val normalizedPath = stat.path.replace('\\', '/').lowercase(Locale.ROOT)
+            if (EXTRAS_PATH_SEGMENTS.any { normalizedPath.contains(it) }) return true
+            val nameWithoutExt = stat.fileName.substringBeforeLast('.')
+            return SAMPLE_REGEX.containsMatchIn(nameWithoutExt)
+        }
+
+        fun parseEpisodeInfo(path: String): ParsedEpisodeInfo {
+            val normalizedPath = path.replace('\\', '/')
+            val fileName = normalizedPath.substringAfterLast('/')
+            val stem = fileName.substringBeforeLast('.')
+
+            SEASON_EPISODE_SXXEXX.find(stem)?.let { m ->
+                val s = m.groupValues[1].toIntOrNull()
+                val e = m.groupValues[2].toIntOrNull()
+                if (s != null && e != null && e > 0) {
+                    return ParsedEpisodeInfo(seasonNumber = s, episodeNumber = e)
+                }
+            }
+
+            SEASON_EPISODE_XXXY.find(stem)?.let { m ->
+                val s = m.groupValues[1].toIntOrNull()
+                val e = m.groupValues[2].toIntOrNull()
+                if (s != null && e != null && e > 0) {
+                    return ParsedEpisodeInfo(seasonNumber = s, episodeNumber = e)
+                }
+            }
+
+            val folderParts = normalizedPath.split('/').dropLast(1)
+            var seasonFromFolder: Int? = null
+            for (part in folderParts.asReversed()) {
+                val trimmed = part.trim()
+                val m = FOLDER_SEASON_REGEX.find(trimmed) ?: SHORT_FOLDER_SEASON_REGEX.find(trimmed)
+                val parsed = m?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (parsed != null && parsed >= 0) {
+                    seasonFromFolder = parsed
+                    break
+                }
+            }
+
+            EXPLICIT_EPISODE_REGEX.find(stem)?.let { m ->
+                val e = m.groupValues[1].toIntOrNull()
+                if (e != null && e > 0) {
+                    return ParsedEpisodeInfo(seasonNumber = seasonFromFolder, episodeNumber = e)
+                }
+            }
+
+            val cleaned = NOISE_TOKEN_REGEX.replace(stem, " ")
+            val numberMatch = STANDALONE_NUMBER_REGEX.find(cleaned)
+            val fallbackEp = numberMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..999 }
+            return ParsedEpisodeInfo(
+                seasonNumber = seasonFromFolder,
+                episodeNumber = fallbackEp
+            )
+        }
+
+        fun filterAndSortVideoFiles(files: List<TorrFileStat>): List<TorrFileStat> {
+            val filtered = filterVideoFiles(files)
+            if (filtered.size <= 1) return filtered
+            return filtered.sortedWith(
+                compareBy<TorrFileStat>(
+                    { parseEpisodeInfo(it.path).seasonNumber ?: Int.MAX_VALUE },
+                    { parseEpisodeInfo(it.path).episodeNumber ?: Int.MAX_VALUE },
+                    { it.path.lowercase(Locale.ROOT) }
+                )
+            )
+        }
+
+        fun containerFormatFromFileName(fileName: String): String? {
+            return when (fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+                "mkv" -> "MKV"
+                "mp4", "m4v" -> "MP4"
+                "avi" -> "AVI"
+                "mov" -> "MOV"
+                "m2ts" -> "M2TS"
+                "ts" -> "TS"
+                "webm" -> "WEBM"
+                else -> null
+            }
+        }
 
         fun maxBufferSizeMb(context: Context): Int {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager

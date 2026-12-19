@@ -12,7 +12,9 @@ data class PlayerEpisodeEntry(
     val title: String = "",
     val playbackKey: String = "",
     val localMediaPath: String? = null,
-    val torrentFileIndex: Int? = null
+    val torrentFileIndex: Int? = null,
+    val fileName: String = "",
+    val containerFormat: String = ""
 )
 
 @Immutable
@@ -38,7 +40,10 @@ data class PlayerLaunchRequest(
     val initialPlaybackKey: String = "",
     val initialLocalPath: String? = null,
     val initialTorrentLink: String? = null,
+    val initialTorrentHash: String? = null,
     val initialTorrentFileIndex: Int? = null,
+    val initialContainerFormat: String? = null,
+    val initialVoiceLabel: String? = null,
     val startPositionMs: Long = 0L,
     val episodes: List<PlayerEpisodeEntry> = emptyList(),
     val externalSubtitles: List<PlayerExternalSubEntry> = emptyList(),
