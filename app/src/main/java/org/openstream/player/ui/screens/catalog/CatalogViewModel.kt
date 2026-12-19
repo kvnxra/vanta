@@ -158,7 +158,7 @@ class CatalogViewModel(
                     buildContinueEntry(item, progressByMovie[item.movieId].orEmpty())
                 }.toList()
 
-                val seeds = buildList {
+                val seeds = buildList<RecommendationSeed> {
                     for (h in history) {
                         if (none { it.movieId == h.movieId }) {
                             add(RecommendationSeed(h.movieId, h.mediaType))
