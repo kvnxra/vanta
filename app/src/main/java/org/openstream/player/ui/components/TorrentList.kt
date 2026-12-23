@@ -30,9 +30,10 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +53,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.openstream.player.core.designsystem.LocalOpenStreamColors
 import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
+import org.openstream.player.core.designsystem.LocalReducedMotion
 import org.openstream.player.core.model.TorrentEntry
 import org.openstream.player.data.repository.DirectTorrentAggregator
 import java.util.Locale
@@ -485,7 +490,6 @@ private fun TorrentControlsSection(
             }
         }
 
-        // Row 1: "Без экранок" chip + "Сорт." dropdown
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -530,7 +534,6 @@ private fun TorrentControlsSection(
             }
         }
 
-        // Row 2: "Сезон", "Кач.", "Озвуч."
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -673,7 +676,7 @@ private fun TorrentControlsSection(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun TorrentEntryCard(
     torrentItem: TorrentUiItem,
@@ -687,6 +690,9 @@ private fun TorrentEntryCard(
 ) {
     val semanticColors = LocalOpenStreamColors.current
     val shapeTokens = LocalOpenStreamShapeTokens.current
+    val reducedMotion = LocalReducedMotion.current
+    val smallStrokePx = with(LocalDensity.current) { 2.dp.toPx() }
+    val smallStroke = remember(smallStrokePx) { Stroke(width = smallStrokePx, cap = StrokeCap.Round) }
     val torrent = torrentItem.entry
     val entryKey = torrentItem.entryKey
     val isLaunching = !launchStatusText.isNullOrBlank()
@@ -725,7 +731,6 @@ private fun TorrentEntryCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top row: title (left, up to 2 lines) | quality, seeds, size (right, 1 line)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
@@ -776,7 +781,6 @@ private fun TorrentEntryCard(
                 }
             }
 
-            // Bottom row: tracker · date (left) | status / resume / eye (right)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -796,10 +800,13 @@ private fun TorrentEntryCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (isLaunching) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
+                        CircularWavyProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            stroke = smallStroke,
+                            trackStroke = smallStroke,
+                            amplitude = if (reducedMotion) 0f else 1f
                         )
                         Text(
                             text = launchStatusText.orEmpty(),

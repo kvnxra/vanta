@@ -32,12 +32,13 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,15 +59,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.openstream.player.BuildConfig
 import org.openstream.player.core.designsystem.LocalOpenStreamShapeTokens
 import org.openstream.player.core.designsystem.LocalOpenStreamSpacing
+import org.openstream.player.core.designsystem.LocalReducedMotion
 import org.openstream.player.core.designsystem.LocalWindowLayoutMetrics
-import org.openstream.player.core.model.DeviceIdStrategy
 import org.openstream.player.data.local.DecoderPreference
 import org.openstream.player.data.local.HomeSectionConfig
 import org.openstream.player.data.local.HomeSectionId
@@ -85,7 +90,7 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -98,6 +103,9 @@ fun SettingsScreen(
     val layoutMetrics = LocalWindowLayoutMetrics.current
     val spacing = LocalOpenStreamSpacing.current
     val shapeTokens = LocalOpenStreamShapeTokens.current
+    val reducedMotion = LocalReducedMotion.current
+    val smallStrokePx = with(LocalDensity.current) { 2.dp.toPx() }
+    val smallStroke = remember(smallStrokePx) { Stroke(width = smallStrokePx, cap = StrokeCap.Round) }
 
     var extUrlInput by remember(settings.externalTorrServerUrl) {
         mutableStateOf(settings.externalTorrServerUrl)
@@ -165,22 +173,16 @@ fun SettingsScreen(
                     .padding(horizontal = layoutMetrics.horizontalPadding, vertical = spacing.xs),
                 verticalArrangement = Arrangement.spacedBy(spacing.lg)
             ) {
-                // Player Section
-                SettingsGroup("Видеоплеер") {
+                SettingsGroup("Плеер") {
                     SettingToggleRow(
-                        title = "Открывать во внешнем плеере",
-                        subtitle = if (settings.useExternalPlayer) {
-                            "Включено · передача через ACTION_VIEW"
-                        } else {
-                            "Выключено · встроенный ExoPlayer + NextLib"
-                        },
+                        title = "Внешний плеер",
+                        subtitle = if (settings.useExternalPlayer) "Внешний" else "Встроенный",
                         checked = settings.useExternalPlayer,
                         onCheckedChange = viewModel::setUseExternalPlayer
                     )
                     GroupDivider()
                     SettingToggleRow(
-                        title = "Автопропуск рекламы (Collaps)",
-                        subtitle = if (settings.autoSkipAds) "Включено" else "Выключено",
+                        title = "Автопропуск рекламы",
                         checked = settings.autoSkipAds,
                         onCheckedChange = viewModel::setAutoSkipAds
                     )
@@ -190,7 +192,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Режим декодирования NextLib FFmpeg",
+                            text = "Декодер",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -207,17 +209,54 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    GroupDivider()
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Элементы в плеере",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CinematicFilterChip(
+                                selected = settings.showTorrentPeers,
+                                onClick = { viewModel.setShowTorrentPeers(!settings.showTorrentPeers) },
+                                label = "Пиры"
+                            )
+                            CinematicFilterChip(
+                                selected = settings.showTorrentSeeds,
+                                onClick = { viewModel.setShowTorrentSeeds(!settings.showTorrentSeeds) },
+                                label = "Сиды"
+                            )
+                            CinematicFilterChip(
+                                selected = settings.showTorrentSpeed,
+                                onClick = { viewModel.setShowTorrentSpeed(!settings.showTorrentSpeed) },
+                                label = "Скорость"
+                            )
+                            CinematicFilterChip(
+                                selected = settings.showTorrentBuffer,
+                                onClick = { viewModel.setShowTorrentBuffer(!settings.showTorrentBuffer) },
+                                label = "Буфер"
+                            )
+                        }
+                    }
+                    GroupDivider()
+                    SettingToggleRow(
+                        title = "Всегда показывать часы",
+                        checked = settings.alwaysShowClock,
+                        onCheckedChange = viewModel::setAlwaysShowClock
+                    )
                 }
 
-                // TorrServer Section
                 SettingsGroup("TorrServer") {
                     SettingToggleRow(
                         title = "Внешний TorrServer",
-                        subtitle = if (settings.useExternalTorrServer) {
-                            "Удалённый сервер: ${settings.externalTorrServerUrl}"
-                        } else {
-                            "Встроенный libtorrserver.so на 127.0.0.1:8091"
-                        },
+                        subtitle = if (settings.useExternalTorrServer) settings.externalTorrServerUrl else "Встроенный",
                         checked = settings.useExternalTorrServer,
                         onCheckedChange = viewModel::setUseExternalTorrServer
                     )
@@ -291,7 +330,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "Буфер TorrServer: ${settings.torrBufferSizeMb} МБ (макс. $maxBuffer МБ для ОЗУ устройства)",
+                            text = "Буфер: ${settings.torrBufferSizeMb} МБ",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -303,22 +342,15 @@ fun SettingsScreen(
                     }
                 }
 
-                // Content Filters
                 SettingsGroup("Фильтры контента") {
                     SettingToggleRow(
-                        title = "Скрывать экранки (TS / CAMRip)",
-                        subtitle = if (settings.hideScreenOnly) "Включено · скрыты из выдачи" else "Выключено",
+                        title = "Скрывать экранки",
                         checked = settings.hideScreenOnly,
                         onCheckedChange = viewModel::setHideScreenOnly
                     )
                     GroupDivider()
                     SettingToggleRow(
                         title = "Расширенная выборка торрентов",
-                        subtitle = if (settings.extendedTorrentsEnabled) {
-                            "Включено · передача premium=true и X-Device-Id"
-                        } else {
-                            "Выключено"
-                        },
                         checked = settings.extendedTorrentsEnabled,
                         onCheckedChange = viewModel::setExtendedTorrentsEnabled
                     )
@@ -348,26 +380,17 @@ fun SettingsScreen(
                     }
                 }
 
-                // Network, DoH, Mirrors & Session ID
                 SettingsGroup("Сеть, зеркала и источники") {
+                    SettingToggleRow(
+                        title = "Автоматический DoH",
+                        checked = settings.dohMode != DohMode.SYSTEM_ONLY,
+                        onCheckedChange = viewModel::setAutoDohEnabled
+                    )
+                    GroupDivider()
                     Column(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Text("DNS-over-HTTPS (DoH)", style = MaterialTheme.typography.titleSmall)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            DohMode.entries.forEach { mode ->
-                                CinematicFilterChip(
-                                    selected = settings.dohMode == mode,
-                                    onClick = { viewModel.setDohMode(mode) },
-                                    label = mode.title
-                                )
-                            }
-                        }
-
                         Text("Зеркало каталога", style = MaterialTheme.typography.titleSmall)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -407,9 +430,12 @@ fun SettingsScreen(
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 if (state.isRefreshingMirrors) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.dp,
+                                    CircularWavyProgressIndicator(
                                         color = MaterialTheme.colorScheme.onPrimary,
+                                        trackColor = MaterialTheme.colorScheme.primaryContainer,
+                                        stroke = smallStroke,
+                                        trackStroke = smallStroke,
+                                        amplitude = if (reducedMotion) 0f else 1f,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 } else {
@@ -441,43 +467,6 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-
-                        Text("Стратегия X-Device-Id", style = MaterialTheme.typography.titleSmall)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(
-                                DeviceIdStrategy.PER_SESSION_UUID to "UUID на сессию",
-                                DeviceIdStrategy.ROTATE_ON_RETRY to "Менять при повторе",
-                                DeviceIdStrategy.PERSISTENT_RANDOM to "Постоянный"
-                            ).forEach { (st, label) ->
-                                CinematicFilterChip(
-                                    selected = settings.deviceIdStrategy == st,
-                                    onClick = { viewModel.setDeviceIdStrategy(st) },
-                                    label = label
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "ID: ${state.currentDeviceId.take(12)}…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            OutlinedButton(
-                                onClick = viewModel::rotateDeviceIdNow,
-                                shape = shapeTokens.control,
-                                modifier = Modifier.heightIn(min = 44.dp)
-                            ) {
-                                Text("Новый UUID")
-                            }
-                        }
 
                         Text("Источник каталога", style = MaterialTheme.typography.titleSmall)
                         FlowRow(
@@ -567,31 +556,20 @@ fun SettingsScreen(
                     }
                 }
 
-                // Appearance
                 SettingsGroup("Оформление") {
                     SettingToggleRow(
                         title = "Динамические цвета системы",
-                        subtitle = when {
-                            Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> "Доступно на Android 12 и выше"
-                            settings.dynamicColorEnabled -> "Включено · акценты системы поверх фона #111219"
-                            else -> "Выключено · палитра Cinematic Expressive"
-                        },
+                        subtitle = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) "Android 12+" else null,
                         checked = settings.dynamicColorEnabled,
                         onCheckedChange = viewModel::setDynamicColor
                     )
                 }
 
-                // Local JSON Backup
-                SettingsGroup("Локальный бэкап библиотеки и прогресса") {
+                SettingsGroup("Резервная копия") {
                     Column(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "Сохранение избранного, папок, истории и просмотренных серий в JSON-файл без облачных аккаунтов.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
                                 onClick = { exportLauncher.launch("openstream_library_backup.json") },
@@ -615,7 +593,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // Updates (OTA via GitHub Releases)
                 SettingsGroup("Обновления") {
                     Surface(
                         onClick = viewModel::checkForUpdates,
@@ -642,14 +619,18 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Текущая версия: ${BuildConfig.VERSION_NAME}",
+                                    text = BuildConfig.VERSION_NAME,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             if (state.isCheckingUpdates) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
+                                CircularWavyProgressIndicator(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    stroke = smallStroke,
+                                    trackStroke = smallStroke,
+                                    amplitude = if (reducedMotion) 0f else 1f,
                                     modifier = Modifier.size(20.dp)
                                 )
                             } else {
@@ -663,18 +644,12 @@ fun SettingsScreen(
                     }
                     GroupDivider()
                     SettingToggleRow(
-                        title = "Проверять обновления при запуске",
-                        subtitle = if (settings.autoCheckUpdatesEnabled) {
-                            "Включено · тихая проверка раз в сутки"
-                        } else {
-                            "Выключено"
-                        },
+                        title = "Автопроверка обновлений",
                         checked = settings.autoCheckUpdatesEnabled,
                         onCheckedChange = viewModel::setAutoCheckUpdatesEnabled
                     )
                 }
 
-                // 6. Home sections constructor
                 HomeSectionsSettingsGroup(
                     sections = state.homeSections,
                     onToggle = viewModel::toggleHomeSection,
@@ -901,7 +876,7 @@ private fun GroupDivider() {
 @Composable
 private fun SettingToggleRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -912,8 +887,8 @@ private fun SettingToggleRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 60.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -928,18 +903,20 @@ private fun SettingToggleRow(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange)
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppUpdateDialog(
     result: AppUpdateCheckResult,
@@ -953,6 +930,7 @@ fun AppUpdateDialog(
     onOpenGitHub: (String) -> Unit
 ) {
     val shapeTokens = LocalOpenStreamShapeTokens.current
+    val reducedMotion = LocalReducedMotion.current
     var currentChangelogExpanded by remember(result) { mutableStateOf(false) }
 
     AlertDialog(
@@ -1039,12 +1017,24 @@ fun AppUpdateDialog(
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     val progressValue = downloadState.progress
                                     if (progressValue != null) {
-                                        LinearProgressIndicator(
-                                            progress = { progressValue },
-                                            modifier = Modifier.fillMaxWidth()
+                                        LinearWavyProgressIndicator(
+                                            progress = { progressValue.coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            amplitude = if (reducedMotion) {
+                                                { 0f }
+                                            } else {
+                                                WavyProgressIndicatorDefaults.indicatorAmplitude
+                                            }
                                         )
                                     } else {
-                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        LinearWavyProgressIndicator(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            amplitude = if (reducedMotion) 0f else 1f
+                                        )
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),

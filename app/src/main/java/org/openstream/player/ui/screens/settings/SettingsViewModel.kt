@@ -135,6 +135,26 @@ class SettingsViewModel(
         settingsDataStore.setAutoSkipAds(enabled)
     }
 
+    fun setAlwaysShowClock(enabled: Boolean) = launchEdit {
+        settingsDataStore.setAlwaysShowClock(enabled)
+    }
+
+    fun setShowTorrentPeers(enabled: Boolean) = launchEdit {
+        settingsDataStore.setShowTorrentPeers(enabled)
+    }
+
+    fun setShowTorrentSeeds(enabled: Boolean) = launchEdit {
+        settingsDataStore.setShowTorrentSeeds(enabled)
+    }
+
+    fun setShowTorrentSpeed(enabled: Boolean) = launchEdit {
+        settingsDataStore.setShowTorrentSpeed(enabled)
+    }
+
+    fun setShowTorrentBuffer(enabled: Boolean) = launchEdit {
+        settingsDataStore.setShowTorrentBuffer(enabled)
+    }
+
     fun setAutoCheckUpdatesEnabled(enabled: Boolean) = launchEdit {
         settingsDataStore.setAutoCheckUpdatesEnabled(enabled)
     }
@@ -268,6 +288,10 @@ class SettingsViewModel(
     fun setDohMode(mode: DohMode) = launchEdit {
         settingsDataStore.setDohMode(mode)
     }
+
+    fun setAutoDohEnabled(enabled: Boolean) = setDohMode(
+        if (enabled) DohMode.AUTO_RACE else DohMode.SYSTEM_ONLY
+    )
 
     fun setPreferredMirror(host: String?) = launchEdit {
         settingsDataStore.setPreferredMirror(host)

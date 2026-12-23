@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import org.openstream.player.core.designsystem.WindowLayoutMetrics
 import org.openstream.player.core.designsystem.WindowWidthClass
 import org.openstream.player.core.model.DefaultSessionIdProvider
+import org.openstream.player.data.local.AppSettings
 import org.openstream.player.data.local.DownloadStatus
 import org.openstream.player.data.local.EpisodeWatchEntity
 import org.openstream.player.data.local.HomeSectionConfigCodec
@@ -35,6 +36,7 @@ import org.openstream.player.data.update.GitHubReleaseAssetDto
 import org.openstream.player.data.offline.OfflineDownloader
 import org.openstream.player.data.torrserver.TorrFileStat
 import org.openstream.player.data.torrserver.TorrServeClient
+import org.openstream.player.data.torrserver.TorrentStat
 import org.openstream.player.core.model.CatalogSection
 import org.openstream.player.ui.screens.catalog.CatalogViewModel
 import org.openstream.player.ui.screens.library.DownloadStatusFilter
@@ -48,6 +50,7 @@ import org.openstream.player.core.model.TorrentEntry
 import org.openstream.player.data.network.AllohaKeyParser
 import org.openstream.player.data.network.CompatJsonMapper
 import org.openstream.player.data.network.DohDnsResolver
+import org.openstream.player.data.network.DohMode
 import org.openstream.player.data.network.Ipv4OnlyDns
 import org.openstream.player.data.network.MirrorSelector
 import org.openstream.player.data.network.RemoteAppConfig
@@ -58,8 +61,7 @@ import org.openstream.player.data.resolver.AllohaVeoResolver
 import org.openstream.player.data.resolver.CollapsResolver
 import org.openstream.player.player.PlayerTrackDeduplicator
 import org.openstream.player.player.PlayerTrackOption
-import org.openstream.player.player.SubtitleDelayController
-import org.openstream.player.player.formatSubtitleDelayLabel
+import org.openstream.player.player.PlayerUiState
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -866,35 +868,7 @@ class ProtocolUnitTests {
     }
 
     @Test
-    fun subtitleDelayController_shiftsPositiveNegativeClampsZeroAndRespectsBounds() {
-        val controller = SubtitleDelayController()
-        assertEquals(0L, controller.getDelayMs())
-        assertEquals("0.0 с", formatSubtitleDelayLabel(0L))
-
-        // Positive shift (+500 ms)
-        assertEquals(500L, controller.setDelayMs(500L))
-        assertEquals(500_000L, controller.getDelayUs())
-        assertEquals(2_500_000L, controller.shiftTimeUs(2_000_000L))
-        assertEquals("+0.5 с", formatSubtitleDelayLabel(500L))
-
-        // Negative shift (-700 ms) with lower bound 0
-        assertEquals(-700L, controller.setDelayMs(-700L))
-        assertEquals(-700_000L, controller.getDelayUs())
-        assertEquals(1_300_000L, controller.shiftTimeUs(2_000_000L))
-        assertEquals(0L, controller.shiftTimeUs(300_000L))
-        assertEquals("-0.7 с", formatSubtitleDelayLabel(-700L))
-
-        // TIME_UNSET sentinel stays untouched
-        assertEquals(
-            SubtitleDelayController.TIME_UNSET_SENTINEL,
-            controller.shiftTimeUs(SubtitleDelayController.TIME_UNSET_SENTINEL)
-        )
-
-        // Bounds clamped to -10_000..+10_000 ms
-        assertEquals(10_000L, controller.setDelayMs(25_000L))
-        assertEquals(-10_000L, controller.setDelayMs(-15_500L))
-
-        // Deterministic persistence keys
+    fun subtitleDelayEntity_keysRemainDeterministic() {
         assertEquals(
             "torrent|abcdef012345|4",
             SubtitleDelayEntity.buildTorrentKey(" ABCDEF012345 ", 4)
@@ -903,6 +877,46 @@ class ProtocolUnitTests {
             "movie|550",
             SubtitleDelayEntity.buildMovieKey(" 550 ")
         )
+    }
+
+    @Test
+    fun appSettings_torrentIndicatorsAndDohSerializationRoundTrip() {
+        val defaults = AppSettings()
+        assertTrue(defaults.showTorrentPeers)
+        assertTrue(defaults.showTorrentSeeds)
+        assertTrue(defaults.showTorrentSpeed)
+        assertTrue(defaults.showTorrentBuffer)
+        assertEquals(DohMode.AUTO_RACE, defaults.dohMode)
+
+        val playerDefaults = PlayerUiState()
+        assertTrue(playerDefaults.showTorrentPeers)
+        assertTrue(playerDefaults.showTorrentSeeds)
+        assertTrue(playerDefaults.showTorrentSpeed)
+        assertTrue(playerDefaults.showTorrentBuffer)
+        assertEquals(0, playerDefaults.torrConnectedSeeders)
+
+        val statDefault = TorrentStat(
+            hash = "abc",
+            title = "Test",
+            torrentSize = 100L,
+            files = emptyList()
+        )
+        assertEquals(0, statDefault.connectedSeeders)
+
+        val custom = defaults.copy(
+            showTorrentPeers = false,
+            showTorrentSeeds = true,
+            showTorrentSpeed = false,
+            showTorrentBuffer = true,
+            dohMode = DohMode.SYSTEM_ONLY
+        )
+        val gson = Gson()
+        val decoded = gson.fromJson(gson.toJson(custom), AppSettings::class.java)
+        assertFalse(decoded.showTorrentPeers)
+        assertTrue(decoded.showTorrentSeeds)
+        assertFalse(decoded.showTorrentSpeed)
+        assertTrue(decoded.showTorrentBuffer)
+        assertEquals(DohMode.SYSTEM_ONLY, decoded.dohMode)
     }
 
     @Test

@@ -143,6 +143,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.foundation)
+    // Pinned to 1.5.0-alpha14: WavyProgressIndicator is absent in 1.4.0 and 1.5.0-alpha19+/stable requires compileSdk 37 and AGP 9.1.0.
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.compose.material.icons.extended)

@@ -43,11 +43,12 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -71,8 +72,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,7 +106,7 @@ import org.openstream.player.ui.components.PosterCard
 import org.openstream.player.ui.components.rememberGridPosterWidth
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CatalogScreen(
     viewModel: CatalogViewModel,
@@ -213,7 +217,6 @@ fun CatalogScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Compact quick filter bar at top of Home
             AdaptiveContentContainer {
                 LazyRow(
                     contentPadding = PaddingValues(
@@ -354,7 +357,11 @@ fun CatalogScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                CircularWavyProgressIndicator(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    amplitude = if (reducedMotion) 0f else 1f
+                                )
                                 Text(
                                     text = "Загрузка каталога…",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -441,8 +448,10 @@ fun CatalogScreen(
                                                 .padding(16.dp),
                                             horizontalArrangement = Arrangement.Center
                                         ) {
-                                            CircularProgressIndicator(
-                                                color = MaterialTheme.colorScheme.primary
+                                            CircularWavyProgressIndicator(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                amplitude = if (reducedMotion) 0f else 1f
                                             )
                                         }
                                     }
@@ -468,6 +477,7 @@ fun CatalogScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun EditorialHomeContent(
     state: CatalogUiState,
@@ -481,6 +491,9 @@ private fun EditorialHomeContent(
     val layoutMetrics = LocalWindowLayoutMetrics.current
     val spacing = LocalOpenStreamSpacing.current
     val shapeTokens = LocalOpenStreamShapeTokens.current
+    val reducedMotion = LocalReducedMotion.current
+    val smallStrokePx = with(LocalDensity.current) { 2.dp.toPx() }
+    val smallStroke = remember(smallStrokePx) { Stroke(width = smallStrokePx, cap = StrokeCap.Round) }
     val railPosterWidth = if (layoutMetrics.isCompact) 114.dp else 136.dp
     val orderedConfigs = remember(state.homeSectionConfigs) {
         state.homeSectionConfigs.sortedBy { it.order }
@@ -603,10 +616,13 @@ private fun EditorialHomeContent(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CircularProgressIndicator(
+                        CircularWavyProgressIndicator(
                             modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            stroke = smallStroke,
+                            trackStroke = smallStroke,
+                            amplitude = if (reducedMotion) 0f else 1f
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
@@ -731,28 +747,18 @@ private fun FeaturedHeroCard(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Single-pass editorial scrim drawn with cached brushes.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithCache {
-                    val verticalBrush = Brush.verticalGradient(
-                        0f to bgColor.copy(alpha = 0.14f),
-                        0.45f to bgColor.copy(alpha = 0.56f),
-                        1f to bgColor.copy(alpha = 0.96f)
+                    val bottomScrim = Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.48f to Color.Transparent,
+                        0.78f to bgColor.copy(alpha = 0.62f),
+                        1f to bgColor.copy(alpha = 0.94f)
                     )
-                    val horizontalBrush = if (isWide) {
-                        Brush.horizontalGradient(
-                            0f to bgColor.copy(alpha = 0.92f),
-                            0.52f to bgColor.copy(alpha = 0.55f),
-                            1f to Color.Transparent
-                        )
-                    } else null
                     onDrawBehind {
-                        drawRect(verticalBrush)
-                        if (horizontalBrush != null) {
-                            drawRect(horizontalBrush)
-                        }
+                        drawRect(bottomScrim)
                     }
                 }
         )

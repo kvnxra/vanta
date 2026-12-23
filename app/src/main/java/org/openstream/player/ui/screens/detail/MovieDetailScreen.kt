@@ -80,7 +80,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -303,7 +302,6 @@ fun MovieDetailScreen(
                         }
                     }
 
-                    // Hero artwork + Header
                     item(key = "detail_hero", contentType = "hero") {
                         Box(modifier = Modifier.padding(bottom = spacing.lg)) {
                             DetailHeroSection(
@@ -339,7 +337,6 @@ fun MovieDetailScreen(
                         }
                     }
 
-                    // Overview (expandable)
                     movie.overview?.trim()?.takeIf { it.isNotEmpty() }?.let { desc ->
                         item(key = "detail_overview", contentType = "overview") {
                             AdaptiveContentContainer(
@@ -395,7 +392,6 @@ fun MovieDetailScreen(
                         }
                     }
 
-                    // Sources / Episodes Tabs (torrents moved to TorrentsScreen)
                     if (tabs.isNotEmpty() && currentLabel != null) {
                         if (tabs.size > 1) {
                             item(key = "detail_tabs", contentType = "tabs") {
@@ -462,7 +458,6 @@ fun MovieDetailScreen(
                         }
                     }
 
-                    // Cast & Crew
                     if (state.people.isNotEmpty()) {
                         item(key = "cast_section", contentType = "cast_rail") {
                             AdaptiveContentContainer(
@@ -493,7 +488,6 @@ fun MovieDetailScreen(
                         }
                     }
 
-                    // Recommendations / Similar
                     if (movie.similar.isNotEmpty()) {
                         item(key = "similar_section", contentType = "similar_rail") {
                             AdaptiveContentContainer(
@@ -655,7 +649,6 @@ private fun DetailHeroSection(
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
-        // Wide background artwork blending smoothly into #111219
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -776,7 +769,6 @@ private fun DetailHeroSection(
                     )
                 }
 
-                // Two primary actions + compact icon row
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

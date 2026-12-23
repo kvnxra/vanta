@@ -152,7 +152,6 @@ fun SourceInspectorScreen(
                     )
                 }
 
-                // 1. Сессионный идентификатор X-Device-Id
                 InspectorSectionCard(title = "Сессия X-Device-Id") {
                     Text(
                         text = state.currentDeviceId,
@@ -191,11 +190,10 @@ fun SourceInspectorScreen(
                     }
                 }
 
-                // 2. Торренты и резервный индексатор
                 InspectorSectionCard(title = "Торренты и резервный индексатор") {
                     InspectorSwitchRow(
                         title = "Расширенная выборка (premium=true)",
-                        subtitle = "Передавать premium=true и X-Device-Id в API торрентов",
+                        subtitle = "Передавать premium=true в API торрентов",
                         checked = state.extendedTorrentsEnabled,
                         onCheckedChange = viewModel::setExtendedTorrentsEnabled
                     )

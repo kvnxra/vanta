@@ -74,8 +74,7 @@ interface CompatApiService {
         @Query("sort") sort: String? = null,
         @Query("quality") quality: String? = null,
         @Query("include_screen") includeScreen: Int? = null,
-        @Query("premium") premium: Boolean? = null,
-        @Header("X-Device-Id") deviceId: String? = null
+        @Query("premium") premium: Boolean? = null
     ): JsonElement
 
     @GET("search/torrents?health=2")
@@ -84,8 +83,7 @@ interface CompatApiService {
         @Query("sort") sort: String? = null,
         @Query("quality") quality: String? = null,
         @Query("include_screen") includeScreen: Int? = null,
-        @Query("premium") premium: Boolean? = null,
-        @Header("X-Device-Id") deviceId: String? = null
+        @Query("premium") premium: Boolean? = null
     ): JsonElement
 
     @GET("screen-only")

@@ -55,8 +55,6 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.extractor.DefaultExtractorsFactory
-import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -81,7 +79,6 @@ import org.openstream.player.core.model.ResolvedStream
 import org.openstream.player.data.local.DecoderPreference
 import org.openstream.player.data.local.DownloadSourceType
 import org.openstream.player.data.local.EpisodeWatchEntity
-import org.openstream.player.data.local.SubtitleDelayEntity
 import org.openstream.player.data.local.WatchHistoryEntity
 import org.openstream.player.data.local.WatchProgressEntity
 import org.openstream.player.data.resolver.VideoCodecSupport
@@ -124,7 +121,6 @@ class PlayerActivity : ComponentActivity() {
     private var collapsAudioLabels: Map<Int, String> = emptyMap()
     private var dvFallbackAttempted = false
     private var reserveFallbackAttempted = false
-    private val subtitleDelayController = SubtitleDelayController()
 
     private var tickerJob: Job? = null
     private var adSkipJob: Job? = null
@@ -181,6 +177,10 @@ class PlayerActivity : ComponentActivity() {
                 gesturesEnabled = settings.playerGesturesEnabled,
                 autoHideSeconds = settings.hudAutoHideSeconds,
                 alwaysShowClock = settings.alwaysShowClock,
+                showTorrentPeers = settings.showTorrentPeers,
+                showTorrentSeeds = settings.showTorrentSeeds,
+                showTorrentSpeed = settings.showTorrentSpeed,
+                showTorrentBuffer = settings.showTorrentBuffer,
                 resizeModeLabel = settings.playerResizeMode,
                 subtitleFontSizeSp = settings.subtitleFontSizeSp,
                 subtitleBgAlpha = settings.subtitleBgAlpha,
@@ -388,10 +388,6 @@ class PlayerActivity : ComponentActivity() {
                                 appContainer.settingsDataStore.setSubtitleAppearance(scalePercent, colorLabel, bgMode)
                             }
                         },
-                        onSubtitleDelayChange = { delayMs ->
-                            lastInteractionMs = System.currentTimeMillis()
-                            updateSubtitleDelay(delayMs)
-                        },
                         onVolumeAdjustDelta = ::adjustVolumeDelta,
                         onBoostChange = ::applyVolumeBoost,
                         onBrightnessAdjustDelta = ::adjustBrightnessDelta,
@@ -413,22 +409,9 @@ class PlayerActivity : ComponentActivity() {
 
     private fun createMediaSourceFactory(
         dataSourceFactory: DefaultDataSource.Factory
-    ): DefaultMediaSourceFactory {
-        val baseExtractors = DefaultExtractorsFactory()
-            .setSubtitleParserFactory(DefaultSubtitleParserFactory())
-            .experimentalSetTextTrackTranscodingEnabled(true)
-        val offsetExtractors = OffsetExtractorsFactory(
-            delayController = subtitleDelayController,
-            baseFactory = baseExtractors
-        )
-        val offsetSubtitleParserFactory = OffsetSubtitleParserFactory(
-            delayController = subtitleDelayController,
-            delegate = DefaultSubtitleParserFactory()
-        )
-        return DefaultMediaSourceFactory(dataSourceFactory, offsetExtractors)
-            .setSubtitleParserFactory(offsetSubtitleParserFactory)
-            .experimentalParseSubtitlesDuringExtraction(true)
-    }
+    ): DefaultMediaSourceFactory =
+        // Standard Media3 1.8.0 pipeline avoids double text-track transcoding and cue timestamp drift.
+        DefaultMediaSourceFactory(dataSourceFactory)
 
     private fun initPlayer(
         decoderPreference: DecoderPreference = appContainer.currentSettings.decoderPreference,
@@ -516,9 +499,7 @@ class PlayerActivity : ComponentActivity() {
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
-                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
-                ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     clearSubtitleViewCues()
                 }
             }
@@ -650,9 +631,6 @@ class PlayerActivity : ComponentActivity() {
 
             val localPath = ep?.localMediaPath ?: launchRequest.initialLocalPath
             if (!localPath.isNullOrBlank()) {
-                val delayKey = SubtitleDelayEntity.buildMovieKey(launchRequest.movieId)
-                val savedDelayMs = appContainer.libraryDao.getSubtitleDelayMs(delayKey) ?: 0L
-                applySubtitleDelayState(savedDelayMs)
                 val subs = launchRequest.externalSubtitles.map {
                     ExternalSubtitle(it.label, it.language, it.url, it.isDefault)
                 }
@@ -736,23 +714,11 @@ class PlayerActivity : ComponentActivity() {
                     resumePos
                 }
 
-                val delayKey = if (resolvedHash.isNotBlank() && targetFileId > 0) {
-                    SubtitleDelayEntity.buildTorrentKey(resolvedHash, targetFileId)
-                } else {
-                    SubtitleDelayEntity.buildMovieKey(launchRequest.movieId)
-                }
-                val savedDelayMs = appContainer.libraryDao.getSubtitleDelayMs(delayKey) ?: 0L
-                applySubtitleDelayState(savedDelayMs)
-
                 val streamUrl = client.buildStreamPlayUrl(resolvedHash.ifBlank { magnet }, targetFileId)
                 startTorrBufferMonitor(resolvedHash, magnet)
                 playUrl(streamUrl, emptyMap(), emptyList(), torrentResumePos)
                 return@launch
             }
-
-            val savedMovieDelayMs = appContainer.libraryDao
-                .getSubtitleDelayMs(SubtitleDelayEntity.buildMovieKey(launchRequest.movieId)) ?: 0L
-            applySubtitleDelayState(savedMovieDelayMs)
 
             val directUrl = launchRequest.directStreamUrl?.takeIf { it.isNotBlank() }
             if (directUrl != null && ep == null) {
@@ -1019,53 +985,10 @@ class PlayerActivity : ComponentActivity() {
             builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
         }
         player.trackSelectionParameters = builder.build()
-        if (option != null) {
-            player.seekTo(player.currentPosition.coerceAtLeast(0L))
-        }
     }
 
     private fun clearSubtitleViewCues() {
         playerViewRef?.subtitleView?.setCues(emptyList())
-    }
-
-    private fun currentSubtitleDelayKey(): String {
-        val isTorrent = launchRequest.sourceType == DownloadSourceType.TORRENT.name
-        val tHash = currentTorrentHash.orEmpty().lowercase(Locale.ROOT)
-        val tFileId = currentTorrentFileId
-        return if (isTorrent && tHash.isNotBlank() && tFileId > 0) {
-            SubtitleDelayEntity.buildTorrentKey(tHash, tFileId)
-        } else {
-            SubtitleDelayEntity.buildMovieKey(launchRequest.movieId)
-        }
-    }
-
-    private fun applySubtitleDelayState(delayMs: Long) {
-        val clamped = subtitleDelayController.setDelayMs(delayMs)
-        uiState.update { it.copy(subtitleDelayMs = clamped) }
-    }
-
-    private fun updateSubtitleDelay(delayMs: Long) {
-        val clamped = subtitleDelayController.setDelayMs(delayMs)
-        uiState.update { it.copy(subtitleDelayMs = clamped) }
-        clearSubtitleViewCues()
-        exoPlayer?.let { player ->
-            val pos = player.currentPosition.coerceAtLeast(0L)
-            player.seekTo(pos)
-        }
-        val key = currentSubtitleDelayKey()
-        lifecycleScope.launch(Dispatchers.IO) {
-            if (clamped == 0L) {
-                appContainer.libraryDao.deleteSubtitleDelay(key)
-            } else {
-                appContainer.libraryDao.upsertSubtitleDelay(
-                    SubtitleDelayEntity(
-                        delayKey = key,
-                        delayMs = clamped,
-                        updatedAt = System.currentTimeMillis()
-                    )
-                )
-            }
-        }
     }
 
     private fun loadEpisodeByIndex(index: Int) {
@@ -1138,6 +1061,7 @@ class PlayerActivity : ComponentActivity() {
                     } else 0
                     val activePeers = stat?.activePeers ?: 0
                     val totalPeers = stat?.totalPeers ?: 0
+                    val connectedSeeders = stat?.connectedSeeders ?: 0
                     val speedBytes = stat?.downloadSpeed ?: 0L
                     val speedText = when {
                         speedBytes >= 1024L * 1024L ->
@@ -1157,6 +1081,7 @@ class PlayerActivity : ComponentActivity() {
                             torrBufferPercent = pct,
                             torrActivePeers = activePeers,
                             torrTotalPeers = totalPeers,
+                            torrConnectedSeeders = connectedSeeders,
                             torrSpeedText = speedText,
                             torrBitrateText = formatBitrateText(),
                             torrBufferText = String.format(

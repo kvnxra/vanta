@@ -281,8 +281,7 @@ class CompatMediaRepository(
                     sort = sort,
                     quality = null,
                     includeScreen = if (includeScreen) 1 else 0,
-                    premium = if (extendedTorrentsProvider()) true else null,
-                    deviceId = sessionIdProvider.currentSessionId()
+                    premium = if (extendedTorrentsProvider()) true else null
                 )
             }
             withContext(Dispatchers.Default) {
@@ -480,8 +479,7 @@ class CompatMediaRepository(
                     sort = sort,
                     quality = quality,
                     includeScreen = if (includeScreen) 1 else 0,
-                    premium = if (extendedTorrentsProvider()) true else null,
-                    deviceId = sessionIdProvider.currentSessionId()
+                    premium = if (extendedTorrentsProvider()) true else null
                 )
             }
             withContext(Dispatchers.Default) {

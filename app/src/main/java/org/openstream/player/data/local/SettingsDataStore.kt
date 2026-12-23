@@ -176,6 +176,10 @@ data class AppSettings(
     val playerGesturesEnabled: Boolean = true,
     val hudAutoHideSeconds: Int = 5,
     val alwaysShowClock: Boolean = false,
+    val showTorrentPeers: Boolean = true,
+    val showTorrentSeeds: Boolean = true,
+    val showTorrentSpeed: Boolean = true,
+    val showTorrentBuffer: Boolean = true,
     val playerResizeMode: String = "По умолчанию",
     val preferredStreamQuality: String = "",
     val autoSkipAds: Boolean = true,
@@ -226,6 +230,10 @@ class SettingsDataStore(private val context: Context) {
             playerGesturesEnabled = prefs[Keys.PLAYER_GESTURES] ?: true,
             hudAutoHideSeconds = prefs[Keys.HUD_AUTO_HIDE_SEC] ?: 5,
             alwaysShowClock = prefs[Keys.ALWAYS_SHOW_CLOCK] ?: false,
+            showTorrentPeers = prefs[Keys.SHOW_TORRENT_PEERS] ?: true,
+            showTorrentSeeds = prefs[Keys.SHOW_TORRENT_SEEDS] ?: true,
+            showTorrentSpeed = prefs[Keys.SHOW_TORRENT_SPEED] ?: true,
+            showTorrentBuffer = prefs[Keys.SHOW_TORRENT_BUFFER] ?: true,
             playerResizeMode = prefs[Keys.PLAYER_RESIZE_MODE] ?: "По умолчанию",
             preferredStreamQuality = prefs[Keys.PREFERRED_STREAM_QUALITY] ?: "",
             autoSkipAds = prefs[Keys.AUTO_SKIP_ADS] ?: true,
@@ -289,7 +297,21 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setVolumeNormalizationEnabled(enabled: Boolean) = edit { it[Keys.VOLUME_NORMALIZATION] = enabled }
     suspend fun setPlayerGesturesEnabled(enabled: Boolean) = edit { it[Keys.PLAYER_GESTURES] = enabled }
     suspend fun setHudAutoHideSeconds(seconds: Int) = edit { it[Keys.HUD_AUTO_HIDE_SEC] = seconds }
-    suspend fun setAlwaysShowClock(enabled: Boolean) = edit { it[Keys.ALWAYS_SHOW_CLOCK] = enabled }
+    suspend fun setAlwaysShowClock(enabled: Boolean) = withContext(Dispatchers.IO) {
+        edit { it[Keys.ALWAYS_SHOW_CLOCK] = enabled }
+    }
+    suspend fun setShowTorrentPeers(enabled: Boolean) = withContext(Dispatchers.IO) {
+        edit { it[Keys.SHOW_TORRENT_PEERS] = enabled }
+    }
+    suspend fun setShowTorrentSeeds(enabled: Boolean) = withContext(Dispatchers.IO) {
+        edit { it[Keys.SHOW_TORRENT_SEEDS] = enabled }
+    }
+    suspend fun setShowTorrentSpeed(enabled: Boolean) = withContext(Dispatchers.IO) {
+        edit { it[Keys.SHOW_TORRENT_SPEED] = enabled }
+    }
+    suspend fun setShowTorrentBuffer(enabled: Boolean) = withContext(Dispatchers.IO) {
+        edit { it[Keys.SHOW_TORRENT_BUFFER] = enabled }
+    }
     suspend fun setPlayerResizeMode(mode: String) = edit { it[Keys.PLAYER_RESIZE_MODE] = mode }
     suspend fun setAutoSkipAds(enabled: Boolean) = edit { it[Keys.AUTO_SKIP_ADS] = enabled }
     suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
@@ -441,6 +463,10 @@ class SettingsDataStore(private val context: Context) {
         val PLAYER_GESTURES = booleanPreferencesKey("player_gestures")
         val HUD_AUTO_HIDE_SEC = intPreferencesKey("hud_auto_hide_sec")
         val ALWAYS_SHOW_CLOCK = booleanPreferencesKey("always_show_clock")
+        val SHOW_TORRENT_PEERS = booleanPreferencesKey("show_torrent_peers")
+        val SHOW_TORRENT_SEEDS = booleanPreferencesKey("show_torrent_seeds")
+        val SHOW_TORRENT_SPEED = booleanPreferencesKey("show_torrent_speed")
+        val SHOW_TORRENT_BUFFER = booleanPreferencesKey("show_torrent_buffer")
         val PLAYER_RESIZE_MODE = stringPreferencesKey("player_resize_mode")
         val PREFERRED_STREAM_QUALITY = stringPreferencesKey("preferred_stream_quality")
         val AUTO_SKIP_ADS = booleanPreferencesKey("auto_skip_ads")
