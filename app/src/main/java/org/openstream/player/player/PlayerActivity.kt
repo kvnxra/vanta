@@ -120,6 +120,7 @@ class PlayerActivity : ComponentActivity() {
     private var adSkips: List<AdSkipInterval> = emptyList()
     private var collapsAudioLabels: Map<Int, String> = emptyMap()
     private var dvFallbackAttempted = false
+    private var dvFallbackEnabledForDevice = false
     private var reserveFallbackAttempted = false
 
     private var tickerJob: Job? = null
@@ -194,7 +195,9 @@ class PlayerActivity : ComponentActivity() {
         initPlayer()
 
         setContent {
-            OpenStreamTheme {
+            val themeSettings by appContainer.settingsDataStore.settingsFlow
+                .collectAsStateWithLifecycle(initialValue = appContainer.currentSettings)
+            OpenStreamTheme(dynamicColor = themeSettings.dynamicColorEnabled) {
                 val state by uiState.collectAsStateWithLifecycle()
                 var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
                 var hasOpenModal by remember { mutableStateOf(false) }
@@ -444,12 +447,12 @@ class PlayerActivity : ComponentActivity() {
             .setMediaSourceFactory(createMediaSourceFactory(dataSourceFactory))
             .build()
 
+        dvFallbackEnabledForDevice = !displaySupportsDv
         if (!displaySupportsDv) {
             player.trackSelectionParameters = player.trackSelectionParameters
                 .buildUpon()
                 .setPreferredVideoMimeType(MimeTypes.VIDEO_H265)
                 .build()
-            uiState.update { it.copy(dvFallbackActive = true) }
         }
 
         player.addAnalyticsListener(object : AnalyticsListener {
@@ -578,6 +581,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun startCurrentMedia() {
+        dvFallbackAttempted = false
         reserveFallbackAttempted = false
         val ep = uiState.value.episodes.getOrNull(uiState.value.currentEpisodeIndex)
         val season = ep?.season ?: launchRequest.initialSeason
@@ -603,6 +607,7 @@ class PlayerActivity : ComponentActivity() {
                 currentFileName = ep?.fileName.orEmpty(),
                 streamContainerFormat = epContainer,
                 codecBadge = "",
+                dvFallbackActive = false,
                 activeAudioLabel = "",
                 isBuffering = true,
                 errorMessage = null,
@@ -902,6 +907,7 @@ class PlayerActivity : ComponentActivity() {
         }
 
         val deduplicatedAudio = PlayerTrackDeduplicator.deduplicateAudioTracks(rawAudioList)
+        val hasDvTrack = hasDolbyVisionVideoTrack(tracks)
         val activeVideo = selectedVideoFormat ?: fallbackVideoFormat
         val activeAudioFmt = selectedAudioFormat ?: fallbackAudioFormat
         val selectedAudioOpt = deduplicatedAudio.firstOrNull { it.isSelected } ?: deduplicatedAudio.firstOrNull()
@@ -935,6 +941,7 @@ class PlayerActivity : ComponentActivity() {
                 audioTracks = deduplicatedAudio,
                 subtitleTracks = subList,
                 codecBadge = heightBadge,
+                dvFallbackActive = hasDvTrack && (dvFallbackEnabledForDevice || dvFallbackAttempted),
                 streamContainerFormat = currentKnownContainer.ifBlank { detectedContainer },
                 videoCodec = formatVideoCodecLabel(activeVideo),
                 videoResolution = resolutionLabel,
@@ -1128,6 +1135,25 @@ class PlayerActivity : ComponentActivity() {
         }
         return VideoCodecSupport.displaySupportsDolbyVision(currentDisplay) &&
             VideoCodecSupport.hasHardwareDolbyVision()
+    }
+
+    private fun isDolbyVisionFormat(format: Format?): Boolean {
+        if (format == null) return false
+        val mime = format.sampleMimeType.orEmpty().lowercase(Locale.ROOT)
+        val codecs = format.codecs.orEmpty().lowercase(Locale.ROOT)
+        return mime == MimeTypes.VIDEO_DOLBY_VISION ||
+            codecs.contains("dvhe") ||
+            codecs.contains("dvh1")
+    }
+
+    private fun hasDolbyVisionVideoTrack(tracks: Tracks): Boolean {
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO) continue
+            for (tIdx in 0 until group.length) {
+                if (isDolbyVisionFormat(group.getTrackFormat(tIdx))) return true
+            }
+        }
+        return false
     }
 
     private fun isDolbyVisionError(error: PlaybackException): Boolean {

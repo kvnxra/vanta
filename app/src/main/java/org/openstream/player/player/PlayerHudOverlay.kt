@@ -681,10 +681,10 @@ fun PlayerHudOverlay(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0f to Color(0xBD111219),
+                                0f to MaterialTheme.colorScheme.background.copy(alpha = 0.74f),
                                 0.25f to Color.Transparent,
                                 0.65f to Color.Transparent,
-                                1f to Color(0xD6111219)
+                                1f to MaterialTheme.colorScheme.background.copy(alpha = 0.84f)
                             )
                         )
                         .statusBarsPadding()
@@ -1343,7 +1343,7 @@ private fun SettingsRootContent(
         )
         SettingsMenuRow(
             icon = Icons.Outlined.AspectRatio,
-            title = "Масштаб картинки",
+            title = "Масштаб",
             value = scaleLabel,
             onClick = { onOpenPage(PlayerSidePage.SCALE) }
         )
@@ -1363,8 +1363,8 @@ private fun SettingsRootContent(
         )
         SettingsMenuRow(
             icon = Icons.Outlined.Memory,
-            title = "Декодер видео и Dolby",
-            value = "${state.decoderLabel} · ${state.dolbyDecoderLabel}",
+            title = "Декодер",
+            value = "${if (state.decoderLabel == "Аппаратный") "Авто" else state.decoderLabel} · ${state.dolbyDecoderLabel}",
             onClick = { onOpenPage(PlayerSidePage.DECODER) }
         )
         SettingsMenuRow(
@@ -1375,7 +1375,7 @@ private fun SettingsRootContent(
         )
         SettingsMenuRow(
             icon = Icons.Outlined.Timer,
-            title = "Автоскрытие панели",
+            title = "Автоскрытие",
             value = "${state.autoHideSeconds} сек",
             onClick = { onOpenPage(PlayerSidePage.AUTO_HIDE) }
         )

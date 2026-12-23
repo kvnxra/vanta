@@ -2,7 +2,6 @@ package org.openstream.player.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,8 +28,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.openstream.player.R
-import org.openstream.player.core.designsystem.CinematicBackground
-import org.openstream.player.core.designsystem.CinematicForeground
 import org.openstream.player.core.designsystem.CinematicMotion
 import org.openstream.player.core.designsystem.LocalReducedMotion
 
@@ -88,7 +86,7 @@ fun VantaLaunchSplash(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer { alpha = overlayAlpha.value }
-            .background(CinematicBackground)
+            .background(MaterialTheme.colorScheme.background)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -105,16 +103,17 @@ fun VantaLaunchSplash(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Image(
+            Icon(
                 painter = painterResource(id = R.drawable.ic_vanta_mark),
                 contentDescription = "Vanta",
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(64.dp)
             )
             Text(
                 text = "Vanta",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = CinematicForeground
+                color = MaterialTheme.colorScheme.onBackground
             )
         }
     }
