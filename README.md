@@ -59,27 +59,3 @@
 # Релизный APK (с R8 и пользовательской версией)
 ./gradlew assembleRelease -PversionName=1.0.1 -PversionCode=10001
 ```
-
-### Секреты GitHub Actions для подписанных релизов
-
-Workflow `.github/workflows/release.yml` запускается по тегу `v*` и требует четыре секрета репозитория:
-
-| Секрет | Назначение |
-| --- | --- |
-| `RELEASE_KEYSTORE_BASE64` | Содержимое keystore (`.jks`) в Base64 |
-| `RELEASE_KEYSTORE_PASSWORD` | Пароль хранилища keystore |
-| `RELEASE_KEY_ALIAS` | Алиас ключа подписи |
-| `RELEASE_KEY_PASSWORD` | Пароль ключа подписи |
-
-### Скрипты
-
-```bash
-# Публикация релиза: коммит индекса, пуш main, аннотированный тег и отслеживание release.yml
-./scripts/release.sh 1.0.1
-./scripts/release.sh 1.0.1 "Краткое описание изменений"
-./scripts/release.sh 1.0.1 RELEASE_NOTES.md
-
-# Извлечение и проверка списка зеркал в mirrors.json
-python3 scripts/extract_mirrors.py --output mirrors.json
-python3 scripts/extract_mirrors.py --apk /path/to/Seena.apk --output mirrors.json
-```
