@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "version": "1.10.1",
-  "code": 11001,
-  "updated_at": "2026-12-23T12:51:28Z",
+  "version": "1.10.2",
+  "code": 11002,
+  "updated_at": "2026-12-25T12:47:40Z",
   "api_base_url": "https://spider01.com/api",
   "catalog_mirrors": [
     "spider01.com",
